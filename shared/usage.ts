@@ -217,6 +217,88 @@ export function livePlan(plan: PlanUsage | undefined, now: number): PlanUsage | 
   return { ...(fiveHour ? { fiveHour } : {}), ...(sevenDay ? { sevenDay } : {}), updatedAt: plan.updatedAt };
 }
 
+/**
+ * Os rate_limits que o Codex grava no rollout (evento token_count): a janela curta (5 h) e a da
+ * semana, com resets_at em segundos. `planType` é o plano da conta (plus, pro…).
+ */
+export function parseCodexLimits(raw: unknown, now: number): (PlanUsage & { planType?: string }) | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, any>;
+  const out: PlanUsage & { planType?: string } = { updatedAt: now };
+  for (const w of [r.primary, r.secondary]) {
+    const pct = Number(w?.used_percent);
+    const resets = Number(w?.resets_at);
+    const minutes = Number(w?.window_minutes);
+    if (!Number.isFinite(pct) || pct < 0 || !Number.isFinite(resets) || resets <= 0) continue;
+    const limit = { usedPct: Math.min(100, pct), resetsAt: resets * 1000 };
+    // A janela de 5 h e a da semana; uma de outro tamanho fica com a mais próxima.
+    if (Number.isFinite(minutes) && minutes >= 24 * 60) out.sevenDay = limit;
+    else out.fiveHour = limit;
+  }
+  if (!out.fiveHour && !out.sevenDay) return undefined;
+  if (typeof r.plan_type === 'string' && r.plan_type) out.planType = r.plan_type;
+  return out;
+}
+
+// ---------- sessão de cada IA ----------
+
+export const PROVIDERS = ['claude', 'codex', 'antigravity'] as const;
+export type Provider = (typeof PROVIDERS)[number];
+export const PROVIDER_LABEL: Record<Provider, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity (Gemini)' };
+
+/** A sessão de uso atual de uma IA: os limites oficiais (quando o CLI informa) e o gasto na janela. */
+export interface ProviderSession {
+  source: Provider;
+  /** Limites oficiais ainda valendo: Claude pela statusline, Codex pelo rollout. O Antigravity não informa. */
+  plan?: PlanUsage & { planType?: string };
+  /** A janela de 5 h aberta: a oficial (pelo reinício informado) ou a estimada pelas respostas. */
+  window?: { start: number; end: number; official: boolean; tokens: Tokens; cost: number; responses: number };
+  /** Última resposta desta IA. */
+  lastAt?: number;
+}
+
+/**
+ * Uma linha por IA usada nos últimos 30 dias (ou com limite oficial valendo): Claude, Codex e
+ * Antigravity, cada um com a sua janela de 5 h e os seus limites, sem misturar.
+ */
+export function providerSessions(
+  all: UsageRecord[],
+  opts: { now: number; prices: Record<string, Price>; plans: Partial<Record<Provider, (PlanUsage & { planType?: string }) | undefined>> },
+): ProviderSession[] {
+  const { now, prices } = opts;
+  const out: ProviderSession[] = [];
+  for (const source of PROVIDERS) {
+    const recs = all.filter((r) => r.source === source && r.ts <= now);
+    const raw = opts.plans[source];
+    const live = livePlan(raw, now);
+    const plan = live ? { ...live, ...(raw?.planType ? { planType: raw.planType } : {}) } : undefined;
+    const lastAt = recs.reduce<number | undefined>((m, r) => (m === undefined || r.ts > m ? r.ts : m), undefined);
+    if (!plan && (lastAt === undefined || lastAt < now - 30 * 24 * 3600 * 1000)) continue;
+    let win: { start: number; end: number; official: boolean } | undefined;
+    if (plan?.fiveHour) win = { start: plan.fiveHour.resetsAt - WINDOW_MS, end: plan.fiveHour.resetsAt, official: true };
+    else {
+      const w = planWindows(recs.map((r) => r.ts)).at(-1);
+      if (w && now < w.end) win = { ...w, official: false };
+    }
+    const session: ProviderSession = { source, ...(plan ? { plan } : {}), ...(lastAt !== undefined ? { lastAt } : {}) };
+    if (win) {
+      const tokens = zero();
+      let cost = 0;
+      let responses = 0;
+      for (const r of recs) {
+        if (r.ts < win.start || r.ts >= win.end) continue;
+        add(tokens, tokensOf(r));
+        const p = priceFor(r.model, prices);
+        if (p) cost += costOf(r, p);
+        responses++;
+      }
+      session.window = { ...win, tokens, cost, responses };
+    }
+    out.push(session);
+  }
+  return out;
+}
+
 /** Números de mais de 30 minutos atrás: podem ter mudado em outra sessão fora do escritório. */
 export const PLAN_STALE_MS = 30 * 60 * 1000;
 
@@ -251,6 +333,8 @@ export interface UsageSummary {
   daily: { day: string; bySource: Record<string, number> }[];
   /** Uso oficial do plano, quando alguma sessão do escritório já o recebeu. */
   plan?: PlanUsage;
+  /** A sessão atual de cada IA (Claude, Codex, Antigravity), separada. */
+  providers?: ProviderSession[];
   /** Janela atual do plano do Claude (ausente se não há uma aberta). */
   window?: {
     start: number;
@@ -288,7 +372,16 @@ function rowsFor(records: UsageRecord[], locate: (cwd: string) => Place, prices:
 /** Resumo do período [from, to): por lugar, por modelo, por dia e a janela atual do plano. */
 export function summarize(
   all: UsageRecord[],
-  opts: { from: number; to: number; now: number; locate: (cwd: string) => Place; prices: Record<string, Price>; plan?: PlanUsage },
+  opts: {
+    from: number;
+    to: number;
+    now: number;
+    locate: (cwd: string) => Place;
+    prices: Record<string, Price>;
+    plan?: PlanUsage;
+    /** Limites do Codex, lidos do rollout. */
+    codexPlan?: PlanUsage & { planType?: string };
+  },
 ): UsageSummary {
   const { from, to, now, locate, prices } = opts;
   const plan = livePlan(opts.plan, now);
@@ -326,6 +419,7 @@ export function summarize(
     byModel: [...models.values()].sort((a, b) => totalTokens(b.tokens) - totalTokens(a.tokens)),
     places: rowsFor(recs, locate, prices),
     daily: [...daily].sort(([a], [b]) => a.localeCompare(b)).map(([day, bySource]) => ({ day, bySource })),
+    providers: providerSessions(all, { now, prices, plans: { claude: opts.plan, codex: opts.codexPlan } }),
   };
 
   // A janela do plano só faz sentido para o Claude (é o plano dele que tem o limite de 5 horas).

@@ -40,6 +40,21 @@ let activityScope: 'room' | 'all' = 'room';
 let lastKeyAt = 0;
 let selectedAt = 0;
 let ws: WebSocket | undefined;
+/** Multi-telas: ligada e as telas abertas (lembradas no navegador). */
+let gridOn = (() => {
+  try {
+    return localStorage.getItem('multi') === 'on';
+  } catch {
+    return false;
+  }
+})();
+let grid: logic.GridSlot[] = (() => {
+  try {
+    return logic.gridParse(localStorage.getItem('grid'));
+  } catch {
+    return [];
+  }
+})();
 
 // ---------- WebSocket ----------
 
@@ -69,6 +84,8 @@ function handle(msg: ServerMsg) {
       Object.assign(state, msg.state);
       if (!state.floors.some((f) => f.id === currentFloor) && currentFloor !== logic.TERREO) currentFloor = state.floors[0]?.id ?? logic.TERREO;
       if (!selectedRoom || !state.rooms.some((r) => r.id === selectedRoom)) selectedRoom = floorRooms()[0]?.id;
+      // A multi-telas lembrada no navegador volta com os agentes que ainda existem.
+      if (gridOn) applyGridMode();
       renderAll();
       refreshGit();
       break;
@@ -105,7 +122,8 @@ function handle(msg: ServerMsg) {
     case 'agentRemoved':
       state.agents = state.agents.filter((a) => a.id !== msg.id);
       terminals.remove(msg.id);
-      if (selectedAgent === msg.id) selectAgent(currentTabs()[0]?.id);
+      if (grid.some((g) => g.agentId === msg.id)) setGrid(logic.gridPrune(grid, state.agents));
+      if (selectedAgent === msg.id) selectAgent(gridOn ? grid.at(-1)?.agentId : currentTabs()[0]?.id);
       renderAll();
       break;
     case 'incident':
@@ -162,8 +180,11 @@ const terminals = new Terminals($('#terminals'), {
   userActivity: (id) => {
     lastKeyAt = Date.now();
     markSeen(id);
+    // A tela em que você digita é a usada mais recentemente (a última a ser trocada).
+    if (gridOn) grid = logic.gridTouch(grid, id, lastKeyAt);
   },
   resize: (id, cols, rows) => send({ t: 'resize', id, cols, rows }),
+  focus: (id) => selectAgent(id),
 });
 
 // Explorador (aba 📁 da sala): arquivos com editor e histórico do git.
@@ -242,6 +263,16 @@ function selectRoom(roomId: string) {
 }
 
 function selectAgent(id?: string) {
+  const target = state.agents.find((a) => a.id === id);
+  // Multi-telas: o agente ganha uma tela (ou troca a do projeto dele, ou a sem pin mais antiga).
+  if (gridOn && target) {
+    const placed = logic.gridOpen(grid, target.id, logic.gridProject(target), Date.now());
+    if (placed.full) {
+      toast('As 4 telas estão com 📌: tire o pin de uma para abrir outro projeto', 'idle', () => {});
+      return;
+    }
+    setGrid(placed.slots);
+  }
   // Quem terminou só sai da fila quando você responde ou troca de aba depois de olhar.
   if (selectedAgent && selectedAgent !== id) markSeen(selectedAgent);
   if (id !== selectedAgent) {
@@ -341,7 +372,8 @@ autoFocusOpt.addEventListener('change', () => {
 setInterval(() => {
   // Só dentro do andar em que você está: os outros andares só avisam (bolinha no elevador).
   const next = logic.nextAutoFocus({
-    agents: logic.agentsOnFloor(state.agents, state.rooms, currentFloor),
+    // Na multi-telas, só entre as telas abertas: abrir sozinho não troca uma tela sua.
+    agents: gridOn ? state.agents.filter((a) => grid.some((g) => g.agentId === a.id)) : logic.agentsOnFloor(state.agents, state.rooms, currentFloor),
     selectedId: selectedAgent,
     enabled: autoFocusOpt.checked,
     now: Date.now(),
@@ -385,6 +417,7 @@ function renderAll(full = true) {
   renderExited();
   renderRequestCard();
   renderTermKeys();
+  renderGridHeads();
   if (full) renderActivity();
 }
 
@@ -798,6 +831,7 @@ function renderAgentDetails() {
       <ul>${todos.map((t) => `<li class="${t.status}">${esc(t.status === 'in_progress' && t.activeForm ? t.activeForm : t.content)}</li>`).join('')}</ul>` : ''}
     ${a.helpers?.length ? row('Ajudantes', esc(a.helpers.join(' · '))) : ''}
     ${row('Agente', a.kind === 'codex' ? 'Codex' : a.kind === 'antigravity' ? 'Antigravity' : 'Claude Code')}
+    ${a.delegatedBy ? row('Delegado por', esc(a.delegatedBy.name)) : ''}
     ${row('Modelo', esc(info?.model ?? a.models ?? 'padrão da conta'))}
     ${info?.branch ? row('Branch', `${esc(info.branch)}${a.worktreeBranch ? ' (worktree)' : ''}`) : ''}
     ${info ? row('Alterado agora', info.files ? `${info.files} arquivo(s), <span style="color:var(--done)">+${info.linesAdded}</span> <span style="color:var(--danger)">−${info.linesRemoved}</span>` : 'nada') : ''}
@@ -2336,6 +2370,85 @@ window.addEventListener(
   },
   true,
 );
+
+// ---------- multi-telas ----------
+
+function setGrid(slots: logic.GridSlot[]) {
+  grid = slots;
+  remember('grid', JSON.stringify(grid));
+  if (gridOn) terminals.setGrid(grid.map((g) => g.agentId));
+  gridHeadsKey = '';
+}
+
+let gridHeadsKey = '';
+/** Cabeçalho de cada tela: quem é, de qual projeto, o 📌 e o fechar. */
+function renderGridHeads() {
+  if (!gridOn) return;
+  const key = JSON.stringify([grid, grid.map((g) => state.agents.find((a) => a.id === g.agentId)).map((a) => a && [a.name, a.status, a.activity, a.projectId])]);
+  if (key === gridHeadsKey) return;
+  gridHeadsKey = key;
+  for (const slot of grid) {
+    const head = terminals.head(slot.agentId);
+    const a = state.agents.find((x) => x.id === slot.agentId);
+    if (!head || !a) continue;
+    const room = state.rooms.find((r) => r.id === a.roomId);
+    const project = logic.agentProject(room, a)?.name ?? room?.name ?? '';
+    const icon = a.kind === 'shell' ? '<span class="prompt-icon">&gt;_</span>' : `<span class="dot" style="background:${STATUS_COLOR[a.status]}"></span>`;
+    head.innerHTML = `${icon}<span class="name"></span><button class="pin" title="Fixar esta tela: ela não é trocada quando você abre outro projeto">📌</button><button class="close" title="Fechar esta tela (o agente continua trabalhando)">×</button>`;
+    const name = head.querySelector<HTMLElement>('.name')!;
+    name.textContent = project && project !== a.name ? `${a.name} · ${project}` : a.name;
+    head.title = a.activity;
+    const pin = head.querySelector<HTMLElement>('.pin')!;
+    pin.classList.toggle('on', slot.pinned);
+    pin.setAttribute('aria-pressed', String(slot.pinned));
+    pin.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setGrid(logic.gridTogglePin(grid, slot.agentId));
+      renderGridHeads();
+    });
+    head.querySelector('.close')!.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setGrid(logic.gridClose(grid, slot.agentId));
+      if (selectedAgent === slot.agentId) {
+        const next = grid.at(-1)?.agentId;
+        if (next) selectAgent(next);
+        else {
+          selectedAgent = undefined;
+          terminals.hideAll();
+          renderAll();
+        }
+      }
+      renderGridHeads();
+    });
+  }
+}
+
+function applyGridMode() {
+  document.body.classList.toggle('multi', gridOn);
+  const btn = $('#btn-grid');
+  btn.classList.toggle('on', gridOn);
+  btn.setAttribute('aria-pressed', String(gridOn));
+  if (gridOn) {
+    // Começa com o terminal que estava na tela.
+    const sel = state.agents.find((a) => a.id === selectedAgent);
+    grid = logic.gridPrune(grid, state.agents);
+    if (sel) grid = logic.gridOpen(grid, sel.id, logic.gridProject(sel), Date.now()).slots;
+    setGrid(grid);
+    // A lista é por onde se abre uma tela: fica à vista.
+    document.body.classList.remove('dir-hidden');
+  } else {
+    terminals.setGrid(undefined);
+  }
+  if (selectedAgent && !explorer.isShown()) terminals.show(selectedAgent);
+  gridHeadsKey = '';
+  renderAll();
+}
+
+$('#btn-grid').addEventListener('click', () => {
+  gridOn = !gridOn;
+  remember('multi', gridOn ? 'on' : 'off');
+  applyGridMode();
+});
 
 // ---------- divisor entre escritório e terminal ----------
 

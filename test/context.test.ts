@@ -7,7 +7,9 @@ import {
   dossierText,
   returnChoice,
   returnCosts,
+  SAVED_HEADING,
   saveReason,
+  savedFromAnswer,
   shouldSaveOnStop,
   transcriptDigest,
 } from '../shared/context.ts';
@@ -47,12 +49,20 @@ describe('contexto grande: tamanho e cache', () => {
     expect(shouldSaveOnStop({ ...base, state: undefined })).toBe(false);
   });
 
-  it('o pedido de gravação aponta o arquivo e, com o ai-memory, pede para gravar lá também', () => {
-    const r = saveReason({ memory: true, file: '/x/a1.md', tokens: 612_400 });
+  it('o pedido de gravação pede o registro como resposta (o escritório grava) e, com o ai-memory, pede para gravar lá também', () => {
+    const r = saveReason({ memory: true, tokens: 612_400 });
     expect(r).toContain('612 mil tokens');
-    expect(r).toContain('no arquivo /x/a1.md');
+    expect(r).toContain(`começando pela linha "${SAVED_HEADING}"`);
+    expect(r).toContain('não grave arquivo');
     expect(r).toContain('memory_write_page');
-    expect(saveReason({ memory: false, file: '/x/a1.md', tokens: 1 })).not.toContain('ai-memory');
+    expect(saveReason({ memory: false, tokens: 1 })).not.toContain('ai-memory');
+  });
+
+  it('o registro sai da resposta do agente, do título em diante', () => {
+    expect(savedFromAnswer(`Feito.\n\n${SAVED_HEADING}\n- a`)).toBe(`${SAVED_HEADING}\n- a\n`);
+    expect(savedFromAnswer('- sem título')).toBe('- sem título\n');
+    expect(savedFromAnswer('   ')).toBeUndefined();
+    expect(savedFromAnswer(undefined)).toBeUndefined();
   });
 
   it('na volta: retomar com o cache quente ou a conversa pequena; com o frio, perguntar (avisar) ou sessão nova (automático)', () => {

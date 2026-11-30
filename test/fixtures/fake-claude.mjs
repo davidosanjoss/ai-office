@@ -8,6 +8,7 @@
 // Comandos digitados no terminal:
 //   prompt <texto>  simula um pedido: UserPromptSubmit, PreToolUse(Read), PostToolUse, Stop e a statusline
 //   [Sala de guerra] ...  idem: o escritório digita isso, e o Claude real trata como um pedido
+//   [AI Office] ...  idem: a tarefa delegada (ou mais uma mensagem) que o escritório digita no subagente
 //   ask             pede permissão (Notification permission_prompt)
 //   pedir           pede permissão pelo hook PermissionRequest (Bash npm test) e mostra a decisão
 //   perguntar       faz uma pergunta (AskUserQuestion) pelo mesmo hook e mostra a resposta
@@ -42,6 +43,7 @@ if (args.includes('-p')) {
 const resumeId = opt('--resume');
 const sessionId = resumeId ?? opt('--session-id');
 const settingsFile = opt('--settings');
+const mcpConfig = opt('--mcp-config');
 const promptFile = opt('--append-system-prompt-file');
 const projects = path.join(process.env.AI_OFFICE_CLAUDE_DIR ?? '.', 'projects');
 
@@ -110,6 +112,11 @@ const out = (s) => process.stdout.write(s);
 
 out(`FAKE CLAUDE mode=${resumeId ? 'resume' : 'new'} session=${sessionId}\r\n`);
 out(`child=${process.env.CLAUDE_CODE_CHILD_SESSION ?? 'none'} hooks=${settingsFile ? 'yes' : 'no'}\r\n`);
+// O --mcp-config do escritório: os servidores e para qual agente as variáveis apontam.
+if (mcpConfig) {
+  const servers = JSON.parse(fs.readFileSync(mcpConfig, 'utf8')).mcpServers ?? {};
+  out(`mcp=${Object.entries(servers).map(([name, s]) => `${name}:${s.env?.AI_OFFICE_AGENT_ID ?? '-'}`).join(',')}\r\n`);
+}
 // Padrões do andar: o real esconde a co-autoria com attribution.commit vazio e lê as instruções do arquivo.
 out(`coautoria=${settings.attribution?.commit === '' ? 'nao' : 'sim'}\r\n`);
 // Modelos: o --model e, no modo raciocínio + execução, o que cada alias quer dizer.
@@ -169,8 +176,11 @@ function run(cmd) {
     fs.appendFileSync(transcriptPath(), JSON.stringify({ type: 'assistant', sessionId, cwd: process.cwd(), timestamp: ts, message: { id: `msg_${Date.now()}`, role: 'assistant', model: 'claude-opus-5-5', usage, content: [{ type: 'text', text: 'resposta grande' }] } }) + '\n');
     const stop = hook('Stop', { transcript_path: transcriptPath(), stop_hook_active: false });
     if (stop?.decision === 'block') {
-      out(`stop=block arquivo=${/no arquivo (\S+\.md)/.exec(stop.reason)?.[1] ?? '-'}\r\n`);
-      // Como o real: o motivo vira a próxima vez do agente, e o Stop dela vem com stop_hook_active.
+      out(`stop=block\r\n`);
+      // Como o real: o motivo vira a próxima vez do agente, que responde com o registro pedido, e o
+      // Stop dela vem com stop_hook_active.
+      const heading = /começando pela linha "([^"]+)"/.exec(stop.reason)?.[1] ?? '';
+      fs.appendFileSync(transcriptPath(), JSON.stringify({ type: 'assistant', sessionId, cwd: process.cwd(), timestamp: new Date().toISOString(), message: { id: `msg_${Date.now()}_r`, role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: `Certo.\n\n${heading}\n\n- Decidimos usar a fila X.\n- Falta o PR.` }] } }) + '\n');
       const again = hook('Stop', { transcript_path: transcriptPath(), stop_hook_active: true });
       out(`stop2=${again?.decision ?? 'ok'}\r\n`);
     } else out('stop=ok\r\n');
@@ -229,7 +239,7 @@ function run(cmd) {
     out(`decisao=${decided ? JSON.stringify(JSON.parse(decided).hookSpecificOutput.decision) : 'terminal'}\r\n`);
     return;
   }
-  if (cmd.startsWith('prompt ') || cmd.startsWith('[Sala de guerra]')) {
+  if (cmd.startsWith('prompt ') || cmd.startsWith('[Sala de guerra]') || cmd.startsWith('[AI Office]')) {
     const text = cmd.startsWith('prompt ') ? cmd.slice(7) : cmd;
     const reply = `feito: ${text}`;
     writeTranscript('user', text);

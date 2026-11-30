@@ -8,10 +8,10 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_PRICES, type Price, type UsageRecord, parseRecord } from '../shared/usage.ts';
+import { DEFAULT_PRICES, type PlanUsage, type Price, type UsageRecord, parseRecord } from '../shared/usage.ts';
 import { ANTIGRAVITY_DIR, CLAUDE_DIR, CODEX_DIR, DATA_DIR } from './platform.ts';
 import { antigravitySessionId, antigravityUsageLine, antigravityWorkspaces } from './antigravity.ts';
-import { codexUsageLine, type CodexUsageState } from './codex.ts';
+import { codexLimitsLine, codexUsageLine, type CodexUsageState } from './codex.ts';
 import { store } from './store.ts';
 
 const USAGE_DIR = path.join(DATA_DIR, 'uso');
@@ -19,7 +19,7 @@ export const INBOX_DIR = path.join(USAGE_DIR, 'entrada');
 const INDEX_FILE = path.join(USAGE_DIR, 'indice.json');
 const PRICES_FILE = path.join(USAGE_DIR, 'precos.json');
 /** Versão do índice: mudou o jeito de ler, o índice antigo é descartado e tudo é relido. */
-const INDEX_VERSION = 3;
+const INDEX_VERSION = 4;
 /** Entre duas leituras, no mínimo isso (o painel pode pedir várias vezes seguidas). */
 const MIN_SCAN_MS = 10_000;
 
@@ -30,6 +30,8 @@ interface Index {
   /** Até onde cada arquivo foi lido (bytes), e o tamanho na hora. */
   files: Record<string, FileState>;
   records: UsageRecord[];
+  /** Os limites do plano do Codex mais recentes (do rollout): a sessão de 5 h e a semana. */
+  codexPlan?: PlanUsage & { planType?: string };
 }
 
 let index: Index | undefined;
@@ -72,7 +74,14 @@ async function scan(idx: Index) {
   for (const file of jsonlFiles(path.join(CLAUDE_DIR, 'projects'))) await readNew(idx, file, (line) => push(claudeRecord(line)));
   for (const dir of ['sessions', 'archived_sessions']) {
     for (const file of jsonlFiles(path.join(CODEX_DIR, dir))) {
-      await readNew(idx, file, (line, state) => push(codexUsageLine(line, state.codex ??= {})));
+      await readNew(idx, file, (line, state) => {
+        push(codexUsageLine(line, state.codex ??= {}));
+        const limits = codexLimitsLine(line);
+        if (limits && (!idx.codexPlan || limits.updatedAt >= idx.codexPlan.updatedAt)) {
+          idx.codexPlan = limits;
+          added++;
+        }
+      });
     }
   }
   const agyAgentCwds: [string, string][] = [];
@@ -108,6 +117,11 @@ async function scan(idx: Index) {
     fs.mkdirSync(USAGE_DIR, { recursive: true });
     fs.writeFileSync(INDEX_FILE, JSON.stringify(idx));
   }
+}
+
+/** Os limites do plano do Codex lidos por último (chame depois de usageRecords). */
+export function codexPlanUsage(): (PlanUsage & { planType?: string }) | undefined {
+  return loadIndex().codexPlan;
 }
 
 /** Arquivos .jsonl de uma pasta e das de dentro (os subagentes ficam em <sessão>/subagents). */

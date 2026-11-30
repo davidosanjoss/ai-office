@@ -122,6 +122,8 @@ export interface Agent {
   incidentId?: string;
   /** Contratado só para o incidente: vai embora quando o incidente é encerrado. */
   forIncident?: boolean;
+  /** Subagente aberto por outro agente (delegação entre provedores): quem pediu. */
+  delegatedBy?: { id: string; name: string };
 }
 
 /** Uma mensagem no chat da sala de guerra. */
