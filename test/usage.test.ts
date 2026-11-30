@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { ANTHROPIC_CURRENT_MODELS, DEFAULT_PRICES, WINDOW_MS, costOf, livePlan, parsePlan, formatTokens, formatUsd, parseRecord, planWindows, priceFor, summarize, type UsageRecord } from '../shared/usage.ts';
+import { ANTHROPIC_CURRENT_MODELS, DEFAULT_PRICES, WINDOW_MS, costOf, livePlan, parsePlan, formatTokens, formatUsd, parseCodexLimits, parseRecord, planWindows, priceFor, providerSessions, summarize, type UsageRecord } from '../shared/usage.ts';
+import { codexLimitsLine } from '../server/codex.ts';
 import { claudeRecord, receiveRecords, resetUsage, usageRecords } from '../server/usage.ts';
 import { transcriptLine } from './helpers.ts';
 
@@ -159,5 +160,61 @@ describe('uso oficial do plano', () => {
     const s = summarize(records, { from: 0, to: now + 1, now, locate, prices: DEFAULT_PRICES, plan });
     expect(s.window).toMatchObject({ start: resets - WINDOW_MS, end: resets, official: true, total: 20 });
     expect(s.plan?.fiveHour?.usedPct).toBe(30);
+  });
+});
+
+describe('sessão de cada IA', () => {
+  const H = 3600_000;
+  const now = Date.parse('2026-11-30T15:00:00Z');
+  const limitsRaw = (primary: number, secondary: number) => ({
+    primary: { used_percent: primary, window_minutes: 300, resets_at: (now + 2 * H) / 1000 },
+    secondary: { used_percent: secondary, window_minutes: 10080, resets_at: (now + 72 * H) / 1000 },
+    plan_type: 'plus',
+  });
+
+  it('lê os limites do Codex (janela de 5 h e semana) e o plano da conta', () => {
+    expect(parseCodexLimits(limitsRaw(25, 4), now)).toEqual({
+      fiveHour: { usedPct: 25, resetsAt: now + 2 * H },
+      sevenDay: { usedPct: 4, resetsAt: now + 72 * H },
+      planType: 'plus',
+      updatedAt: now,
+    });
+    expect(parseCodexLimits({ primary: null, secondary: null }, now)).toBeUndefined();
+    const line = JSON.stringify({ timestamp: new Date(now).toISOString(), type: 'event_msg', payload: { type: 'token_count', info: null, rate_limits: limitsRaw(10, 1) } });
+    expect(codexLimitsLine(line)?.fiveHour?.usedPct).toBe(10);
+    expect(codexLimitsLine('{"type":"event_msg"}')).toBeUndefined();
+  });
+
+  it('cada IA com a sua janela e os seus limites, sem misturar', () => {
+    const recs = [
+      rec({ source: 'claude', ts: now - 1 * H, input: 100, output: 10 }),
+      rec({ source: 'claude', ts: now - 9 * H, input: 999 }),
+      rec({ source: 'codex', model: 'gpt-6.2-sol', ts: now - 2 * H, input: 50 }),
+      // Antes da janela oficial do Codex (que começou 3 h atrás): fica de fora.
+      rec({ source: 'codex', model: 'gpt-6.2-sol', ts: now - 4 * H, input: 7000 }),
+      rec({ source: 'antigravity', model: 'gemini-4-neon', ts: now - 30 * 60_000, input: 30, output: 5 }),
+      rec({ source: 'antigravity', model: 'gemini-4-neon', ts: now - 20 * 60_000, input: 20 }),
+      // Uma fonte de fora (POST /api/uso) não ganha card.
+      rec({ source: 'meu-script', ts: now - H, input: 1 }),
+    ];
+    const codexPlan = parseCodexLimits(limitsRaw(25, 4), now - 10 * 60_000);
+    const s = summarize(recs, { from: now - 24 * H, to: now + 1, now, locate: (cwd) => ({ key: cwd, label: cwd }), prices: DEFAULT_PRICES, codexPlan });
+    const by = Object.fromEntries((s.providers ?? []).map((p) => [p.source, p]));
+    expect(Object.keys(by)).toEqual(['claude', 'codex', 'antigravity']);
+    // Claude sem número oficial: a janela estimada começa na primeira resposta depois da anterior fechar.
+    expect(by.claude.window).toMatchObject({ start: now - H, official: false, responses: 1 });
+    expect(by.claude.plan).toBeUndefined();
+    expect(by.codex.window).toMatchObject({ start: now - 3 * H, end: now + 2 * H, official: true, responses: 1, tokens: { input: 50 } });
+    expect(by.codex.plan).toMatchObject({ fiveHour: { usedPct: 25 }, sevenDay: { usedPct: 4 }, planType: 'plus' });
+    expect(by.antigravity.window).toMatchObject({ official: false, responses: 2, tokens: { input: 50, output: 5 } });
+  });
+
+  it('IA parada há mais de 30 dias e sem limite valendo não aparece; janela fechada fica sem sessão', () => {
+    const old = [rec({ source: 'codex', ts: now - 40 * 24 * H })];
+    expect(providerSessions(old, { now, prices: DEFAULT_PRICES, plans: {} })).toEqual([]);
+    const closed = providerSessions([rec({ source: 'claude', ts: now - 6 * H })], { now, prices: DEFAULT_PRICES, plans: {} });
+    expect(closed).toEqual([{ source: 'claude', lastAt: now - 6 * H }]);
+    // Limite que já reiniciou não vale mais.
+    expect(providerSessions([], { now, prices: DEFAULT_PRICES, plans: { codex: parseCodexLimits({ primary: { used_percent: 90, window_minutes: 300, resets_at: (now - H) / 1000 } }, now - 6 * H) } })).toEqual([]);
   });
 });

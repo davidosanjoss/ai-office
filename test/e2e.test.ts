@@ -873,6 +873,10 @@ describe.skipIf(!chrome)('interface (navegador headless)', () => {
       // Na branch, a árvore é só leitura: os botões de criar ficam desligados.
       await page.waitForSelector('#files-new-file[disabled]');
       await page.click(node('README.md'));
+      // Markdown abre formatado; na branch, o botão mostra o texto (só leitura).
+      await page.waitForFunction(() => document.querySelector('#files-preview:not([hidden]) h1')?.textContent === 'teste');
+      expect(await page.$eval('#files-read-btn', (e) => e.textContent)).toBe('Ver o texto');
+      await page.click('#files-read-btn');
       await waitFor(async () => (await editorText()).includes('da branch feat/y'), 5000, 'o README da feat/y');
       expect(await page.$eval('#files-note', (e) => e.textContent)).toContain('só leitura');
       expect(await page.$eval('#files-save', (e) => (e as HTMLElement).hidden)).toBe(true);
@@ -880,6 +884,57 @@ describe.skipIf(!chrome)('interface (navegador headless)', () => {
       expect(fs.readFileSync(path.join(repo, 'README.md'), 'utf8').replace(/\r\n/g, '\n')).toBe('# teste\n');
       await page.select('#files-ref', '');
       await page.waitForSelector('#files-new-file:not([disabled])');
+    });
+
+    it('markdown abre formatado para ler: títulos, tabela, tarefas e links; HTML perigoso não roda; "Editar" volta ao texto', async () => {
+      fs.mkdirSync(path.join(repo, 'docs'), { recursive: true });
+      fs.writeFileSync(
+        path.join(repo, 'docs', 'guia.md'),
+        [
+          '# Guia do projeto',
+          '',
+          'Veja a [seção](#como-rodar) e o [readme](../README.md).',
+          '',
+          '## Como rodar',
+          '',
+          '| Comando | Faz |',
+          '| --- | --- |',
+          '| `npm test` | testa |',
+          '',
+          '- [x] pronto',
+          '- [ ] falta',
+          '',
+          '<script>window.__mdXss = 1</script><img src="x.png" onerror="window.__mdXss = 2" alt="diagrama">',
+          '',
+          '[ruim](javascript:window.__mdXss=3)',
+        ].join('\n'),
+      );
+      await page.click('#files-reload');
+      await (await page.waitForSelector(node('docs')))!.click();
+      await (await page.waitForSelector(node('docs/guia.md')))!.click();
+      await page.waitForSelector('#files-preview:not([hidden]) h1#guia-do-projeto');
+      expect(await page.$eval('#files-editor', (e) => (e as HTMLElement).hidden)).toBe(true);
+      expect(await page.$$eval('#files-preview table td', (els) => els.map((e) => e.textContent))).toEqual(['npm test', 'testa']);
+      expect(await page.$$eval('#files-preview input[type=checkbox]', (els) => els.map((e) => (e as HTMLInputElement).checked))).toEqual([true, false]);
+      // Imagem do projeto vira o texto alternativo; script e onerror não existem nem rodam.
+      expect(await page.$eval('#files-preview', (e) => e.textContent)).toContain('🖼 diagrama');
+      expect(await page.$('#files-preview script, #files-preview [onerror]')).toBeNull();
+      // O link javascript: perde o destino (sobra o texto).
+      expect(await page.$('#files-preview a[href^="javascript"]')).toBeNull();
+      expect(await page.$eval('#files-preview', (e) => e.textContent)).toContain('ruim');
+      expect(await page.evaluate(() => (window as unknown as { __mdXss?: number }).__mdXss)).toBeUndefined();
+      // "Editar": o texto no editor; "Ler" volta.
+      expect(await page.$eval('#files-read-btn', (e) => e.textContent)).toBe('Editar');
+      await page.click('#files-read-btn');
+      await waitFor(async () => (await editorText()).includes('# Guia do projeto'), 5000, 'o markdown no editor');
+      await page.click('#files-read-btn');
+      await page.waitForSelector('#files-preview:not([hidden]) h2#como-rodar');
+      // Link para outro arquivo do projeto abre ele no explorador, também formatado.
+      await page.click('#files-preview a[href="../README.md"]');
+      await page.waitForFunction(() => document.querySelector('#files-path')?.textContent === 'README.md');
+      await page.waitForSelector('#files-preview:not([hidden]) h1#teste');
+      fs.rmSync(path.join(repo, 'docs'), { recursive: true });
+      await page.click('#files-reload');
     });
 
     it('histórico: commits da branch, o que um commit mudou e a comparação com outra branch', async () => {
@@ -1159,6 +1214,55 @@ describe.skipIf(!chrome)('interface (navegador headless)', () => {
     await page.keyboard.press('Escape');
     await page.waitForSelector('#usage-view[hidden]');
   });
+
+  it('multi-telas: até 4 terminais de projetos diferentes, 📌 fixa, o projeto novo troca a tela sem pin mais antiga', async () => {
+    const made: Agent[] = [];
+    for (const n of [1, 2, 3, 4, 5]) {
+      const { data: room } = await api('POST', '/api/rooms', { path: makeRepo(`e2e-multi-${n}`), name: `Multi ${n}` });
+      made.push((await api<Agent>('POST', '/api/agents', { roomId: room.id, name: `Tela${n}` })).data);
+    }
+    const [a1, a2, a3, a4, a5] = made;
+    const b1 = (await api<Agent>('POST', '/api/agents', { roomId: a1.roomId, name: 'Tela1b' })).data;
+    await page.goto(BASE);
+    await page.waitForSelector('#office canvas');
+    await clickNow('#btn-grid');
+    await page.waitForSelector('body.multi');
+    expect(await page.$eval('#office', (el) => getComputedStyle(el).display)).toBe('none');
+    /** As telas à vista, na ordem da grade. */
+    const panes = () =>
+      page.$$eval('#terminals.grid > .term:not([hidden])', (els) =>
+        els.sort((x, y) => Number((x as HTMLElement).style.order) - Number((y as HTMLElement).style.order)).map((e) => (e as HTMLElement).dataset.id),
+      );
+    const open = async (a: Agent, expected: (string | undefined)[]) => {
+      await clickNow(`#dir-tree .dir-agent[data-agent="${a.id}"]`);
+      await waitFor(async () => JSON.stringify(await panes()) === JSON.stringify(expected), 5000, `telas ${expected.join(',')} (estão ${(await panes()).join(',')})`);
+    };
+    // Começa com o terminal que estava selecionado; fecha para partir do zero.
+    for (const id of await panes()) await clickNow(`#terminals .term[data-id="${id}"] .term-head .close`);
+    await open(a1, [a1.id]);
+    await open(a2, [a1.id, a2.id]);
+    expect(await page.$eval('#terminals', (el) => el.className)).toContain('g-2');
+    await open(a3, [a1.id, a2.id, a3.id]);
+    // Com 3, a de baixo ocupa a largura toda.
+    expect(await page.$eval(`#terminals .term[data-id="${a3.id}"]`, (el) => el.classList.contains('wide'))).toBe(true);
+    await open(a4, [a1.id, a2.id, a3.id, a4.id]);
+    expect(await page.$eval(`#terminals .term[data-id="${a1.id}"] .term-head`, (el) => el.textContent)).toContain('Tela1');
+    await clickNow(`#terminals .term[data-id="${a1.id}"] .term-head .pin`);
+    await page.waitForSelector(`#terminals .term[data-id="${a1.id}"] .term-head .pin.on`);
+    // Mesmo projeto da tela com pin: não troca ela; entra no lugar da sem pin mais antiga (a 2).
+    await open(b1, [a1.id, b1.id, a3.id, a4.id]);
+    await open(a5, [a1.id, b1.id, a5.id, a4.id]);
+    // Clicar numa tela seleciona o agente dela.
+    await page.click(`#terminals .term[data-id="${a4.id}"] .term-head .name`);
+    await page.waitForSelector(`#terminals .term[data-id="${a4.id}"].focused`);
+    await clickNow(`#terminals .term[data-id="${a5.id}"] .term-head .close`);
+    await waitFor(async () => (await panes()).length === 3, 5000, '3 telas');
+    // Desligada: volta o escritório e um terminal só.
+    await clickNow('#btn-grid');
+    await page.waitForFunction(() => !document.body.classList.contains('multi'));
+    expect(await page.$$eval('#terminals > .term:not([hidden])', (els) => els.length)).toBe(1);
+    expect(await page.$eval('#office', (el) => getComputedStyle(el).display)).not.toBe('none');
+  }, 40_000);
 
   it('a página não tem erros de JavaScript', async () => {
     const errors: string[] = [];

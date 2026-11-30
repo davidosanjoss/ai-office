@@ -19,6 +19,7 @@
       <button id="btn-usage" class="btn ghost" title="Consumo de tokens por sala e projeto">📊<span class="lbl"> Consumo</span></button>
       <button id="btn-memory" class="memory off" title="Memória dos agentes (ai-memory)">Memória</button>
       <div class="spacer"></div>
+      <button id="btn-grid" class="btn ghost" aria-pressed="false" title="Multi-telas: até 4 terminais de projetos diferentes lado a lado, sem o escritório no fundo. Clique num agente na lista para abrir; 📌 fixa a tela.">▦<span class="lbl"> Multi-telas</span></button>
       <label class="toggle" title="Quando um agente termina ou pede aprovação, abre o terminal dele assim que você parar de digitar">
         <input type="checkbox" id="opt-autofocus" checked /><span class="lbl"> Abrir quem terminar</span>
       </label>
@@ -55,6 +56,10 @@
       </header>
       <div class="usage-body" id="usage-consumo">
         <div id="usage-tiles" class="tiles"></div>
+        <section class="card" id="usage-providers-card" hidden>
+          <h3>Sessão de cada IA <small class="muted">a janela de 5 h aberta e os limites do plano de cada uma, separados</small></h3>
+          <div id="usage-providers" class="providers"></div>
+        </section>
         <section class="card">
           <h3>Tokens por dia</h3>
           <div id="usage-legend" class="legend"></div>
@@ -194,12 +199,14 @@
                 <span id="files-path"></span>
                 <span id="files-note" class="muted"></span>
                 <span id="files-msg"></span>
+                <button id="files-read-btn" class="btn small ghost" title="Markdown: alterna entre a leitura (formatado) e o editor" hidden>Editar</button>
                 <button id="files-undo" class="btn small ghost" title="Volta ao que está salvo no disco (Ctrl+Z traz de volta)" hidden>Desfazer edição</button>
                 <button id="files-changes-btn" class="btn small ghost" title="O arquivo lado a lado com o último commit; as setas na margem desfazem um bloco" hidden>Ver alterações</button>
                 <button id="files-restore" class="btn small ghost" title="Volta o arquivo inteiro ao último commit" hidden>Desfazer alterações</button>
                 <button id="files-save" class="btn small" title="Salvar (Ctrl+S)" hidden disabled>Salvar</button>
               </div>
               <div id="files-editor" hidden></div>
+              <article id="files-preview" class="md-preview" hidden></article>
               <div id="files-changes" hidden></div>
               <div id="files-diff" hidden></div>
               <p id="files-empty" class="diff-msg">Escolha um arquivo na árvore. Ctrl+S salva.</p>
@@ -238,6 +245,7 @@
           <button data-key="enter">⏎</button>
         </div>
         <div id="terminals">
+          <div class="grid-empty">Multi-telas: clique num agente na lista à esquerda para abrir o terminal dele.<br />Até 4 telas; 📌 fixa uma tela para ela não ser trocada.</div>
           <div id="placeholder" class="placeholder">Clique num funcionário do escritório para abrir o terminal dele.</div>
         </div>
       </section>

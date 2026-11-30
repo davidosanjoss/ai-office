@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CACHE_TTL_5M_MS, type ContextState } from '../shared/context.ts';
 import type { Agent } from '../shared/types.ts';
 import type { UsageRecord } from '../shared/usage.ts';
 import { agyWiring, memoryBridge } from './memory.ts';
-import { ANTIGRAVITY_CONFIG_DIR, ANTIGRAVITY_DIR } from './platform.ts';
+import { ANTIGRAVITY_CONFIG_DIR, ANTIGRAVITY_DIR, officeMcpServer } from './platform.ts';
 
 const hookScript = fileURLToPath(new URL('../hooks/office-hook.mjs', import.meta.url));
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -51,6 +52,7 @@ export function agyPluginDir(configDir = ANTIGRAVITY_CONFIG_DIR): string {
 /**
  * Mantém o plugin local do AI Office em ~/.gemini/config/plugins/ai-office:
  * - hooks de ciclo de vida (só enviam eventos quando AI_OFFICE_URL está definida; fora do escritório devolvem `{}`);
+ * - o MCP do escritório (delegar a subagentes de outros provedores);
  * - ponte MCP do ai-memory quando o ai-memory existe na máquina mas ainda não está ligado no mcp_config.json global.
  */
 export function ensureAgyPlugin(configDir = ANTIGRAVITY_CONFIG_DIR): string {
@@ -66,24 +68,17 @@ export function ensureAgyPlugin(configDir = ANTIGRAVITY_CONFIG_DIR): string {
       Stop: [{ type: 'command', command: hookCommand('Stop'), timeout: 10 }],
     },
   });
-  const mcpFile = path.join(dir, 'mcp_config.json');
+  // O MCP do escritório (delegar a subagentes) vai sempre; fora do escritório ele não oferece
+  // ferramenta (sem AI_OFFICE_URL). A ponte do ai-memory, só se ele ainda não está no mcp_config.json global.
+  const servers: Record<string, unknown> = { 'ai-office': officeMcpServer() };
   const bridge = !agyWiring(configDir).mcp ? memoryBridge() : undefined;
   if (bridge) {
     const env = Object.fromEntries(
       Object.entries(bridge.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
     );
-    writeJsonAtomic(mcpFile, {
-      mcpServers: {
-        'ai-office-memory': {
-          command: bridge.file,
-          args: bridge.args,
-          env,
-        },
-      },
-    });
-  } else {
-    fs.rmSync(mcpFile, { force: true });
+    servers['ai-office-memory'] = { command: bridge.file, args: bridge.args, env };
   }
+  writeJsonAtomic(path.join(dir, 'mcp_config.json'), { mcpServers: servers });
   return dir;
 }
 
@@ -223,4 +218,53 @@ export function antigravityLastText(jsonl: string): string {
     if (typeof d.content === 'string' && d.content.trim()) return d.content.trim();
   }
   return '';
+}
+
+// ---------- contexto grande ----------
+
+/** O transcript de uma conversa do Antigravity (brain/<conversa>/.system_generated/logs/transcript.jsonl). */
+export function agyTranscriptFile(conversationId: string, agyDir = ANTIGRAVITY_DIR): string | undefined {
+  if (!isAgyConversationId(conversationId)) return undefined;
+  const file = path.join(agyDir, 'brain', conversationId, '.system_generated', 'logs', 'transcript.jsonl');
+  return fs.existsSync(file) ? file : undefined;
+}
+
+/** Tamanho da conversa na última resposta do Antigravity (PLANNER_RESPONSE): entrada, cache lido e saída. */
+export function agyContextFromLines(lines: string[]): ContextState | undefined {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"PLANNER_RESPONSE"')) continue;
+    let d: any;
+    try {
+      d = JSON.parse(lines[i]);
+    } catch {
+      continue;
+    }
+    const ts = Date.parse(d?.created_at);
+    if (d?.type !== 'PLANNER_RESPONSE' || !Number.isFinite(ts)) continue;
+    const n = (v: unknown) => (typeof v === 'number' && v > 0 ? v : 0);
+    const tokens = n(d.input_tokens) + n(d.cache_read_tokens) + n(d.output_tokens);
+    if (!tokens) continue;
+    return { tokens, lastAt: ts, ttlMs: CACHE_TTL_5M_MS, model: String(d.model ?? '') };
+  }
+  return undefined;
+}
+
+/** Pedidos do usuário (o texto dentro de <USER_REQUEST>) e a última resposta num transcript do Antigravity. */
+export function agyDigest(lines: string[], maxPrompts = 8): { prompts: string[]; lastAnswer?: string } {
+  const prompts: string[] = [];
+  let lastAnswer: string | undefined;
+  for (const l of lines) {
+    let d: any;
+    try {
+      d = JSON.parse(l);
+    } catch {
+      continue;
+    }
+    const c = typeof d?.content === 'string' ? d.content : '';
+    if (d?.type === 'USER_INPUT') {
+      const text = (/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(c)?.[1] ?? c).trim();
+      if (text && !/^\s*</.test(text) && !text.startsWith('[AI Office]')) prompts.push(text);
+    } else if (d?.type === 'PLANNER_RESPONSE' && c.trim()) lastAnswer = c.trim();
+  }
+  return { prompts: prompts.slice(-maxPrompts), ...(lastAnswer ? { lastAnswer } : {}) };
 }

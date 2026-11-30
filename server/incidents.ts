@@ -213,7 +213,7 @@ export function onStop(agentId: string, payload: Record<string, unknown>) {
 }
 
 /** A última resposta: o campo do hook, se a versão do agente manda, ou o fim do transcript. */
-function replyFrom(payload: Record<string, unknown>): string {
+export function replyFrom(payload: Record<string, unknown>): string {
   if (typeof payload.last_assistant_message === 'string' && payload.last_assistant_message.trim()) return payload.last_assistant_message.trim();
   const rawPath = typeof payload.transcript_path === 'string' ? payload.transcript_path : typeof payload.transcriptPath === 'string' ? payload.transcriptPath : '';
   const file = rawPath ? path.resolve(rawPath) : '';

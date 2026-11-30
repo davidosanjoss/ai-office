@@ -103,12 +103,33 @@ export class UsagePanel {
       <div class="tile"><span class="tile-label">Equivalente na API</span><b>${formatUsd(s.totals.cost)}</b>
         <small>${s.unpricedTokens ? `${formatTokens(s.unpricedTokens)} tokens de modelos sem preço ficam de fora` : 'pelos preços da tabela abaixo'}</small></div>
       ${this.windowTile(s)}`;
+    this.renderProviders(s);
     this.renderChart(s);
     $('#usage-places tbody').innerHTML = this.rows(logic.topPlaces(s.places, 12), total) || '<tr><td colspan="6" class="muted">Nenhum consumo no período.</td></tr>';
     $('#usage-window tbody').innerHTML = s.window
       ? this.rows(logic.topPlaces(s.window.places, 12), s.window.total)
       : '<tr><td colspan="6" class="muted">Nenhuma janela do plano aberta agora.</td></tr>';
     this.renderModels(s);
+  }
+
+  /** Sessão de cada IA: Claude, Codex e Antigravity, cada uma com a sua janela e os seus limites. */
+  private renderProviders(s: UsageSummary) {
+    const cards = logic.providerCards(s.providers, Date.now());
+    $('#usage-providers-card').hidden = !cards.length;
+    const meter = (pct: number) => `<span class="meter" role="img" aria-label="${pct}%"><i style="width:${Math.min(100, pct)}%"></i></span>`;
+    $('#usage-providers').innerHTML = cards
+      .map(
+        (c) => `<div class="provider tile" data-source="${esc(c.source)}">
+          <span class="tile-label"><i class="src-dot" style="background:${logic.sourceColor(s.sources, c.source)}"></i>${esc(c.label)}</span>
+          <small class="provider-session">${esc(c.session)}</small>
+          ${c.limits
+            .map((l) => `<div class="provider-limit${l.high ? ' high' : ''}"><span>${esc(l.name)}</span><b>${l.high ? '⚠ ' : ''}${l.pct}%</b>${meter(l.pct)}<small>reinicia ${esc(l.resets)}</small></div>`)
+            .join('')}
+          ${c.tokens ? `<div class="provider-spend"><b>${esc(c.tokens)}</b><small>${esc(c.cost ?? '')} na API, nesta sessão</small></div>` : ''}
+          <small class="muted">${esc(c.note)}</small>
+        </div>`,
+      )
+      .join('');
   }
 
   private windowTile(s: UsageSummary): string {

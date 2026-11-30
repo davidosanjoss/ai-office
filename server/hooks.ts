@@ -4,7 +4,9 @@ import { onSessionStart, onStop } from './incidents.ts';
 import { agentMovedOn } from './permissions.ts';
 import { onPostToolUse } from './live.ts';
 import { store } from './store.ts';
-import { sessionStartOutput, stopDecision } from './context.ts';
+import { readCodexPrompt } from './codex.ts';
+import { sessionStartOutput, stopDecision, takeDossier, takeFirstPrompt } from './context.ts';
+import { onDelegateStop } from './delegation.ts';
 import { writeInput } from './agents.ts';
 import { FRESH_PROMPT } from '../shared/context.ts';
 
@@ -27,9 +29,20 @@ export function handleHook({ event, agentId, payload }: HookBody): object | unde
   if (!agent) return undefined;
   const id = agent.id;
   if (agent.kind === 'codex') {
-    if (event === 'SessionStart' && typeof payload.session_id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payload.session_id)) {
-      store.patchAgent(id, { sessionId: payload.session_id, status: 'idle', activity: 'Pronto para trabalhar' });
-      return;
+    if (event === 'SessionStart') {
+      const valid = typeof payload.session_id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payload.session_id);
+      store.patchAgent(id, { ...(valid ? { sessionId: payload.session_id } : {}), status: 'idle', activity: 'Pronto para trabalhar' });
+      // O contexto da sala entra como texto (o developer_instructions só aponta o arquivo); na
+      // retomada ele já está na conversa. Na sessão nova com resumo, vai junto o dossiê.
+      const parts: string[] = [];
+      const prompt = payload.source === 'resume' ? undefined : readCodexPrompt(id);
+      if (prompt) parts.push(prompt);
+      const dossier = takeDossier(id, payload.session_id);
+      if (dossier) {
+        parts.push(dossier);
+        typeFreshPrompt(id);
+      }
+      return parts.length ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: parts.join('\n\n') } } : undefined;
     }
     if (event === 'PermissionRequest') {
       store.patchAgent(id, { status: 'waiting', activity: 'Aguardando aprovação no terminal', attentionAt: Date.now() });
@@ -44,8 +57,11 @@ export function handleHook({ event, agentId, payload }: HookBody): object | unde
       case 'SessionStart': {
         store.patchAgent(id, { ...(convId ? { sessionId: convId } : {}), status: 'idle', activity: 'Pronto para trabalhar' });
         onSessionStart(id);
-        const prompt = readAgyPrompt(id);
-        return prompt ? { injectSteps: [{ systemMessage: { systemMessage: prompt } }] } : {};
+        // O contexto da sala e, na sessão nova com resumo, o dossiê (e o escritório digita a primeira mensagem).
+        const dossier = takeDossier(id, convId);
+        if (dossier) typeFreshPrompt(id);
+        const steps = [readAgyPrompt(id), dossier].filter((t): t is string => !!t);
+        return steps.length ? { injectSteps: steps.map((systemMessage) => ({ systemMessage: { systemMessage } })) } : {};
       }
       case 'PreInvocation': {
         const prompt = String(payload.lastUserInput ?? '').trim();
@@ -80,12 +96,19 @@ export function handleHook({ event, agentId, payload }: HookBody): object | unde
       case 'PostToolUse':
         if (agent.status === 'waiting') store.patchAgent(id, { status: 'working', attentionAt: undefined });
         return {};
-      case 'Stop':
+      case 'Stop': {
+        // Contexto grande com o cache quente: antes de parar, o agente registra o que importa. Só
+        // no fim normal do pedido (não quando foi cancelado, deu erro ou bateu um limite).
+        const normal = !payload.terminationReason || payload.terminationReason === 'NO_TOOL_CALL';
+        const output = normal ? stopDecision(agent, payload) : undefined;
+        if (output) return output;
         lastAgyPrompt.delete(id);
         store.patchAgent(id, { status: 'done', activity: 'Terminou!', subagents: 0, attentionAt: Date.now() });
         store.log(id, 'Terminou o pedido', 'done');
+        onDelegateStop(id, payload);
         onStop(id, payload);
         return {};
+      }
       default:
         return {};
     }
@@ -99,11 +122,7 @@ export function handleHook({ event, agentId, payload }: HookBody): object | unde
       store.patchAgent(id, { status: 'idle', activity: 'Pronto para trabalhar' });
       onSessionStart(id);
       const output = sessionStartOutput(id, payload.session_id);
-      // Sessão nova com resumo: o escritório digita a primeira mensagem, e ela começa contando o que sabe.
-      if (output) setTimeout(() => {
-        writeInput(id, FRESH_PROMPT);
-        setTimeout(() => writeInput(id, '\r'), 200);
-      }, FRESH_PROMPT_DELAY_MS);
+      if (output) typeFreshPrompt(id);
       return output;
     }
 
@@ -149,10 +168,12 @@ export function handleHook({ event, agentId, payload }: HookBody): object | unde
 
     case 'Stop': {
       // Contexto grande com o cache quente: antes de parar, o agente grava o que importa.
-      const output = agent.kind === 'codex' ? undefined : stopDecision(agent, payload);
+      const output = stopDecision(agent, payload);
       if (output) return output;
       store.patchAgent(id, { status: 'done', activity: 'Terminou!', subagents: 0, attentionAt: Date.now() });
       store.log(id, 'Terminou o pedido', 'done');
+      // Subagente delegado por outro agente: a resposta fica guardada para quem delegou.
+      onDelegateStop(id, payload);
       // Na sala de guerra, a resposta vai para o chat e a próxima mensagem da fila é digitada.
       onStop(id, payload);
       break;
@@ -167,6 +188,16 @@ export function handleHook({ event, agentId, payload }: HookBody): object | unde
 
 /** Espera o terminal da sessão nova ficar pronto antes de digitar a primeira mensagem. */
 const FRESH_PROMPT_DELAY_MS = 1500;
+
+/** Sessão nova com resumo: o escritório digita a primeira mensagem, e ela começa contando o que sabe. */
+function typeFreshPrompt(id: string) {
+  // Subagente delegado: a mensagem é "faça a tarefa"; sessão nova com resumo: o FRESH_PROMPT.
+  const prompt = takeFirstPrompt(id) ?? FRESH_PROMPT;
+  setTimeout(() => {
+    writeInput(id, prompt);
+    setTimeout(() => writeInput(id, '\r'), 200);
+  }, FRESH_PROMPT_DELAY_MS);
+}
 
 type Todo = NonNullable<import('../shared/types.ts').Agent['todos']>[number];
 const TODO_STATUS = new Set(['pending', 'in_progress', 'completed']);

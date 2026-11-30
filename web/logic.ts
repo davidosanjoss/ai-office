@@ -5,7 +5,7 @@ import { canDeleteBranch } from '../shared/worktree.ts';
 import type { PendingRequest, Question } from '../shared/permissions.ts';
 import { elapsed, shellStage } from '../shared/live.ts';
 import { modelsForAgent, modelsLabel } from '../shared/models.ts';
-import { PLAN_STALE_MS, type PlanUsage, type UsageRow, type UsageSummary, dayKey, formatTokens, formatUsd, totalTokens } from '../shared/usage.ts';
+import { PLAN_STALE_MS, PROVIDER_LABEL, type PlanUsage, type ProviderSession, type UsageRow, type UsageSummary, dayKey, formatTokens, formatUsd, totalTokens } from '../shared/usage.ts';
 import type { ContextPolicy, ReturnChoice } from '../shared/context.ts';
 
 /** Depois da última tecla, quanto esperar antes de trocar de terminal sozinho. */
@@ -780,4 +780,165 @@ export function shellBubble(a: Agent, now: number): { short: string; long: strin
   const st = shellStage(now - s.since);
   const more = (a.shells?.length ?? 0) > 1 ? ` (+${a.shells!.length - 1})` : '';
   return { short: `${st.icon} ${elapsed(now - s.since)}`, long: `Esperando o shell: ${s.command}${more} · ${elapsed(now - s.since)} · ${st.label}` };
+}
+
+// ---------- multi-telas ----------
+
+/** Uma tela da grade: o terminal de um agente, de um projeto. */
+export interface GridSlot {
+  agentId: string;
+  /** Sala e projeto (`sala:projeto`): um agente de projeto já aberto troca o da tela dele. */
+  project: string;
+  pinned: boolean;
+  /** Última vez que você abriu, clicou ou digitou nela: a mais antiga sem pin é a que sai. */
+  usedAt: number;
+}
+
+export const GRID_MAX = 4;
+
+/** Chave do projeto de um agente na grade. */
+export function gridProject(a: Pick<Agent, 'roomId' | 'projectId'>): string {
+  return `${a.roomId}:${a.projectId ?? ''}`;
+}
+
+/**
+ * Abre o terminal de um agente na grade (até 4 telas). Já aberto: só marca o uso. Projeto já
+ * aberto numa tela sem pin: troca o agente dela, no mesmo lugar. Senão ocupa uma tela nova ou,
+ * com as 4 ocupadas, a sem pin usada há mais tempo. Todas com pin: `full`, nada muda.
+ */
+export function gridOpen(slots: GridSlot[], agentId: string, project: string, now: number): { slots: GridSlot[]; replaced?: string; full?: boolean } {
+  if (slots.some((s) => s.agentId === agentId)) return { slots: gridTouch(slots, agentId, now) };
+  const fresh: GridSlot = { agentId, project, pinned: false, usedAt: now };
+  const same = slots.findIndex((s) => s.project === project && !s.pinned);
+  if (same >= 0) return { slots: slots.map((s, i) => (i === same ? fresh : s)), replaced: slots[same].agentId };
+  if (slots.length < GRID_MAX) return { slots: [...slots, fresh] };
+  const free = slots.filter((s) => !s.pinned);
+  if (!free.length) return { slots, full: true };
+  const oldest = free.reduce((a, b) => (b.usedAt < a.usedAt ? b : a));
+  return { slots: slots.map((s) => (s === oldest ? fresh : s)), replaced: oldest.agentId };
+}
+
+export function gridTouch(slots: GridSlot[], agentId: string, now: number): GridSlot[] {
+  return slots.map((s) => (s.agentId === agentId ? { ...s, usedAt: now } : s));
+}
+
+export function gridTogglePin(slots: GridSlot[], agentId: string): GridSlot[] {
+  return slots.map((s) => (s.agentId === agentId ? { ...s, pinned: !s.pinned } : s));
+}
+
+export function gridClose(slots: GridSlot[], agentId: string): GridSlot[] {
+  return slots.filter((s) => s.agentId !== agentId);
+}
+
+/** Tira da grade quem saiu do escritório de vez (agente removido). */
+export function gridPrune(slots: GridSlot[], agents: Pick<Agent, 'id'>[]): GridSlot[] {
+  const ids = new Set(agents.map((a) => a.id));
+  const kept = slots.filter((s) => ids.has(s.agentId));
+  return kept.length === slots.length ? slots : kept;
+}
+
+/** Grade guardada no navegador: só o que tem a forma certa, no máximo 4. */
+export function gridParse(raw: string | null): GridSlot[] {
+  try {
+    const list = JSON.parse(raw ?? '[]');
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((s) => s && typeof s.agentId === 'string' && typeof s.project === 'string')
+      .map((s) => ({ agentId: s.agentId, project: s.project, pinned: !!s.pinned, usedAt: Number(s.usedAt) || 0 }))
+      .slice(0, GRID_MAX);
+  } catch {
+    return [];
+  }
+}
+
+// ---------- consumo: sessão de cada IA ----------
+
+export interface ProviderCard {
+  source: ProviderSession['source'];
+  label: string;
+  /** "Sessão aberta 14:05–19:05" ou "Sem sessão aberta". */
+  session: string;
+  limits: { name: string; pct: number; resets: string; high: boolean }[];
+  tokens?: string;
+  cost?: string;
+  note: string;
+}
+
+/** O card de cada IA no consumo: os limites oficiais (se o CLI informa) e o gasto na janela de 5 h. */
+export function providerCards(providers: ProviderSession[] | undefined, now: number): ProviderCard[] {
+  const hm = (ts: number) => new Date(ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  return (providers ?? []).map((p) => {
+    const view = planView(p.plan, now);
+    const limits = [
+      view?.fiveHour && { name: 'Sessão (5 h)', ...view.fiveHour },
+      view?.sevenDay && { name: 'Semana', ...view.sevenDay },
+    ].filter((l): l is { name: string; pct: number; resets: string; high: boolean } => !!l);
+    const w = p.window;
+    const session = w ? `Sessão aberta ${hm(w.start)}–${hm(w.end)}${w.official ? '' : ' (estimada)'}` : 'Sem sessão aberta';
+    const stale = view?.stale ? ' Números de mais de 30 min: podem ter mudado fora do escritório.' : '';
+    const note =
+      p.source === 'antigravity'
+        ? 'O Antigravity não informa o limite do plano: a janela é estimada pelas respostas.'
+        : limits.length
+          ? `Número oficial do ${PROVIDER_LABEL[p.source]}${p.plan?.planType ? ` (plano ${p.plan.planType})` : ''}.${stale}`
+          : p.source === 'claude'
+            ? 'Estimativa: o número oficial chega quando uma sessão do escritório responder (planos Pro, Max e Ultra).'
+            : 'Estimativa: o limite oficial chega na próxima resposta do Codex.';
+    return {
+      source: p.source,
+      label: PROVIDER_LABEL[p.source],
+      session,
+      limits,
+      ...(w ? { tokens: `${formatTokens(totalTokens(w.tokens))} tokens · ${w.responses} ${w.responses === 1 ? 'resposta' : 'respostas'}`, cost: formatUsd(w.cost) } : {}),
+      note,
+    };
+  });
+}
+
+// ---------- leitura de markdown no explorador ----------
+
+/** Arquivos que abrem na leitura (o markdown renderizado) em vez do editor. */
+export function isMarkdown(file: string): boolean {
+  return /\.(md|markdown|mdx)$/i.test(file);
+}
+
+/** Âncora de um título, como no GitHub: minúsculas, sem pontuação, espaços viram hífen. */
+export function headingSlug(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+    .replace(/\s/g, '-');
+}
+
+export type MdLink = { kind: 'external'; url: string } | { kind: 'anchor'; id: string } | { kind: 'file'; path: string; anchor?: string };
+
+/**
+ * Para onde vai um link do markdown aberto em `from`: um site (abre em outra aba), um título do
+ * próprio arquivo, ou outro arquivo do projeto (abre no explorador). Fora do projeto ou de um
+ * esquema estranho (javascript:, file:): undefined, e o clique não faz nada.
+ */
+export function mdLinkTarget(from: string, href: string): MdLink | undefined {
+  const h = href.trim();
+  if (!h) return undefined;
+  if (/^(https?:|mailto:)/i.test(h)) return { kind: 'external', url: h };
+  if (/^[a-z][a-z0-9+.-]*:/i.test(h) || h.startsWith('//')) return undefined;
+  if (h.startsWith('#')) return { kind: 'anchor', id: decodeURIComponent(h.slice(1)) };
+  const [rawPath, anchor] = h.split('#', 2);
+  let rel: string;
+  try {
+    rel = decodeURIComponent(rawPath.split('?')[0]);
+  } catch {
+    return undefined;
+  }
+  const parts = rel.startsWith('/') ? [] : from.split('/').slice(0, -1);
+  for (const seg of rel.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (!parts.length) return undefined;
+      parts.pop();
+    } else parts.push(seg);
+  }
+  if (!parts.length) return undefined;
+  return { kind: 'file', path: parts.join('/'), ...(anchor ? { anchor: decodeURIComponent(anchor) } : {}) };
 }

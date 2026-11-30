@@ -3,6 +3,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  agyContextFromLines,
+  agyDigest,
   antigravityArgs,
   antigravityLastText,
   antigravitySessionId,
@@ -12,6 +14,8 @@ import {
   workspaceFromUris,
 } from '../server/antigravity.ts';
 import { handleHook } from '../server/hooks.ts';
+import { contextInfo, savedFile, setPendingDossier } from '../server/context.ts';
+import { CONTEXT_LIMIT, SAVED_HEADING } from '../shared/context.ts';
 import { agyHasMemory, agyWiring } from '../server/memory.ts';
 import { store } from '../server/store.ts';
 import { resetUsage, usageRecords } from '../server/usage.ts';
@@ -115,13 +119,15 @@ describe('Antigravity: argumentos, ambiente e plugin', () => {
   it('cria plugin com hooks e só adiciona ponte MCP do ai-memory quando ainda não está ligado no global', () => {
     const cfg = path.join(tmp, `agy-cfg-${Date.now()}`);
     fs.mkdirSync(cfg, { recursive: true });
-    // Sem wrapper / token instalados: cria plugin sem mcp_config.json.
+    // Sem wrapper / token instalados: o plugin só tem o MCP do escritório.
     const dir = ensureAgyPlugin(cfg);
+    const mcpOf = () => JSON.parse(fs.readFileSync(path.join(dir, 'mcp_config.json'), 'utf8')).mcpServers;
     expect(JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8'))).toMatchObject({ name: 'ai-office', version: '1.0.0' });
     const hooks = JSON.parse(fs.readFileSync(path.join(dir, 'hooks.json'), 'utf8'));
     expect(hooks['ai-office'].SessionStart[0].command).toContain('SessionStart antigravity');
     expect(hooks['ai-office'].PreToolUse[0].matcher).toBe('*');
-    expect(fs.existsSync(path.join(dir, 'mcp_config.json'))).toBe(false);
+    expect(Object.keys(mcpOf())).toEqual(['ai-office']);
+    expect(mcpOf()['ai-office'].args[0]).toMatch(/office-mcp\.mjs$/);
 
     // Com wrapper e token existentes e sem MCP global: grava mcp_config.json com a ponte.
     const memBin = process.env.AI_OFFICE_MEMORY_BIN!;
@@ -132,14 +138,13 @@ describe('Antigravity: argumentos, ambiente e plugin', () => {
     fs.writeFileSync(path.join(memData, 'auth-tokens', 'default'), 'tok');
     expect(agyHasMemory(cfg)).toBe(true);
     ensureAgyPlugin(cfg);
-    const mcp = JSON.parse(fs.readFileSync(path.join(dir, 'mcp_config.json'), 'utf8'));
-    expect(mcp.mcpServers['ai-office-memory'].args).toEqual(expect.arrayContaining(['mcp-bridge', '--no-session-id']));
+    expect(mcpOf()['ai-office-memory'].args).toEqual(expect.arrayContaining(['mcp-bridge', '--no-session-id']));
 
     // Se o mcp_config.json global já tem ai-memory, o plugin não duplica o servidor MCP.
     fs.writeFileSync(path.join(cfg, 'mcp_config.json'), JSON.stringify({ mcpServers: { 'ai-memory': { serverUrl: 'http://127.0.0.1:49374/mcp' } } }));
     expect(agyWiring(cfg).mcp).toBe(true);
     ensureAgyPlugin(cfg);
-    expect(fs.existsSync(path.join(dir, 'mcp_config.json'))).toBe(false);
+    expect(Object.keys(mcpOf())).toEqual(['ai-office']);
 
     fs.rmSync(memBin, { force: true });
     fs.rmSync(memData, { recursive: true, force: true });
@@ -274,3 +279,67 @@ describe('Antigravity: leitura de consumo e transcripts', () => {
 
 // Evita aviso de variável não usada caso o linter cheque.
 void agyConfigDir;
+
+describe('Antigravity: contexto grande, sem modelo', () => {
+  const plan = (o: { tokens: number; at: Date; content?: string }) =>
+    JSON.stringify({ step_index: 5, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: o.at.toISOString(), model: 'gemini-4-neon-high', input_tokens: o.tokens - 1000, cache_read_tokens: 900, output_tokens: 100, ...(o.content ? { content: o.content } : {}) });
+  const userInput = (text: string) => JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-11-24T10:00:00Z', content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>x</USER_SETTINGS_CHANGE>` });
+
+  function agyAgent(convId: string): Agent {
+    const a: Agent = { id: `agy-${convId.slice(0, 4)}`, kind: 'antigravity', roomId: 'r1', name: 'Gil', cwd: '/proj/app', sessionId: convId, status: 'working', activity: '', subagents: 0, createdAt: Date.now() };
+    store.putAgent(a);
+    return a;
+  }
+  function writeTranscript(convId: string, lines: string[]): string {
+    const dir = path.join(agyDir, 'brain', convId, '.system_generated', 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'transcript.jsonl');
+    fs.writeFileSync(file, lines.join('\n') + '\n');
+    return file;
+  }
+
+  beforeEach(() => store.agents.clear());
+
+  it('tamanho da conversa, pedidos (o texto do <USER_REQUEST>) e a última resposta', () => {
+    const lines = [userInput('arrume o teste'), plan({ tokens: 10_000, at: new Date('2026-11-24T10:00:05Z'), content: 'Feito.' }), userInput('suba o PR'), plan({ tokens: 612_000, at: new Date('2026-11-24T10:05:00Z'), content: 'PR aberto.' })];
+    expect(agyContextFromLines(lines)).toEqual({ tokens: 612_000, lastAt: Date.parse('2026-11-24T10:05:00Z'), ttlMs: 5 * 60_000, model: 'gemini-4-neon-high' });
+    expect(agyDigest(lines)).toEqual({ prompts: ['arrume o teste', 'suba o PR'], lastAnswer: 'PR aberto.' });
+  });
+
+  it('passou do limite com o cache quente: o Stop pede o registro (continue), e o escritório grava a resposta', () => {
+    const convId = 'abababab-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const a = agyAgent(convId);
+    const file = writeTranscript(convId, [userInput('continua'), plan({ tokens: CONTEXT_LIMIT + 10_000, at: new Date(), content: 'ok' })]);
+
+    // Cancelado pelo usuário: não segura a parada.
+    expect(handleHook({ event: 'Stop', agentId: a.id, payload: { conversationId: convId, transcriptPath: file, terminationReason: 'USER_CANCELED', continuationActive: false } })).toEqual({});
+    store.patchAgent(a.id, { status: 'working' });
+
+    const out = handleHook({ event: 'Stop', agentId: a.id, payload: { conversationId: convId, transcriptPath: file, terminationReason: 'NO_TOOL_CALL', continuationActive: false } }) as any;
+    expect(out).toMatchObject({ decision: 'continue' });
+    expect(out.reason).toContain(SAVED_HEADING);
+
+    // O agente responde com o registro; o Stop seguinte vem com continuationActive.
+    fs.appendFileSync(file, plan({ tokens: CONTEXT_LIMIT + 11_000, at: new Date(), content: `${SAVED_HEADING}\n\n- Falta o PR.` }) + '\n');
+    expect(handleHook({ event: 'Stop', agentId: a.id, payload: { conversationId: convId, transcriptPath: file, terminationReason: 'NO_TOOL_CALL', continuationActive: true } })).toEqual({});
+    expect(fs.readFileSync(savedFile(a.id), 'utf8')).toBe(`${SAVED_HEADING}\n\n- Falta o PR.\n`);
+    expect(store.agents.get(a.id)?.status).toBe('done');
+  });
+
+  it('na volta com o cache frio pede a escolha, e a sessão nova recebe o contexto da sala e o dossiê', () => {
+    const convId = 'cdcdcdcd-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const a = agyAgent(convId);
+    writeTranscript(convId, [plan({ tokens: CONTEXT_LIMIT + 10_000, at: new Date(Date.now() - 2 * 3600_000) })]);
+    expect(contextInfo(store.agents.get(a.id)!)).toMatchObject({ choice: 'perguntar', model: 'gemini-4-neon-high' });
+
+    const promptFile = path.join(tmp, 'prompt-agy-volta.md');
+    fs.writeFileSync(promptFile, '# Sala App');
+    setAgyPrompt(a.id, promptFile);
+    setPendingDossier(a.id, '', '# Continuação');
+    const newConv = 'efefefef-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    expect(handleHook({ event: 'SessionStart', agentId: a.id, payload: { conversationId: newConv } })).toEqual({
+      injectSteps: [{ systemMessage: { systemMessage: '# Sala App' } }, { systemMessage: { systemMessage: '# Continuação' } }],
+    });
+    expect(store.agents.get(a.id)?.sessionId).toBe(newConv);
+  });
+});

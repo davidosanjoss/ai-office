@@ -25,6 +25,7 @@ import { FileError, MAX_FILE, listDir, makeDir, readFile, removePath, renamePath
 import { fileDiff, gitInfo } from './git.ts';
 import { commitDetail, commitLog, compareRefs, fileAt, fileAtHead, listRefs, treeAt } from './history.ts';
 import { handleHook } from './hooks.ts';
+import { DelegationError, delegationTool } from './delegation.ts';
 import { contextInfo } from './context.ts';
 import { DEFAULT_CONTEXT_POLICY, validPolicy } from '../shared/context.ts';
 import { IncidentError, addParticipants, closeIncident, incidentAt, leaveIncidents, openIncident, openWarShell, sendMessage, shareMessage } from './incidents.ts';
@@ -32,7 +33,7 @@ import { MemoryError, memoryEvents, memoryStatus, openDataDir, startInstall, sta
 import { pickFolder } from './picker.ts';
 import { parseModels } from '../shared/models.ts';
 import { ANTHROPIC_CURRENT_MODELS, GOOGLE_STANDARD_PRICES, OPENAI_STANDARD_PRICES, type Place, type Price, type UsageRecord, costOf, dayKey, priceFor, summarize, tokensOf } from '../shared/usage.ts';
-import { customPrices, prices, receiveRecords, setPrice, usageRecords } from './usage.ts';
+import { codexPlanUsage, customPrices, prices, receiveRecords, setPrice, usageRecords } from './usage.ts';
 import { planUsage, recordPlan } from './plan.ts';
 import { startShellWatch } from './live.ts';
 import { officeVersion } from './version.ts';
@@ -122,6 +123,19 @@ export async function buildApp(opts: { port?: number } = {}) {
   app.post<{ Body: { event: string; agentId?: string; payload: Record<string, unknown> } }>('/api/hook', async (req) => {
     const output = req.body && typeof req.body === 'object' ? handleHook(req.body) : undefined;
     return output ? { ok: true, output } : { ok: true };
+  });
+
+  /** Ferramentas do MCP do escritório (hooks/office-mcp.mjs): delegar, aguardar e enviar a subagentes. */
+  app.post<{ Body: { agentId?: string; tool?: string; args?: Record<string, unknown> } }>('/api/delegacao', async (req, reply) => {
+    const agentId = String(req.body?.agentId ?? '');
+    if (!store.agents.has(agentId)) return reply.code(404).send({ error: 'Agente não encontrado no escritório.' });
+    try {
+      const args = req.body?.args && typeof req.body.args === 'object' ? req.body.args : {};
+      return { text: await delegationTool(agentId, String(req.body?.tool ?? ''), args) };
+    } catch (err) {
+      if (err instanceof DelegationError) return reply.code(400).send({ error: err.message });
+      return reply.code(400).send({ error: (err as Error).message });
+    }
   });
 
   // ---------- pedidos (permissões e perguntas) respondidos pelo escritório ----------
@@ -468,7 +482,7 @@ export async function buildApp(opts: { port?: number } = {}) {
     const from = Number(req.query.from) || now - 7 * 24 * 3600 * 1000;
     const to = Number(req.query.to) || now + 1;
     // ler=1 (o painel aberto agora): lê o que há de novo mesmo que a última leitura seja recente.
-    return summarize(await usageRecords(req.query.ler === '1'), { from, to, now, locate: placeOf, prices: prices(), plan: planUsage() });
+    return summarize(await usageRecords(req.query.ler === '1'), { from, to, now, locate: placeOf, prices: prices(), plan: planUsage(), codexPlan: codexPlanUsage() });
   });
 
   /** Outras fontes (Codex, Gemini, um script seu): um registro ou uma lista no formato UsageRecord. */

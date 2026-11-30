@@ -1,0 +1,94 @@
+// Delegação entre provedores: um agente (Claude, Codex ou Antigravity) abre outro, de qualquer
+// provedor, para fazer uma tarefa. O que vai e volta é pouco, para não inflar as duas sessões:
+// o subagente recebe a tarefa e um resumo curto da atividade de quem pediu (o resto ele busca no
+// ai-memory e no quadro da sala, se precisar); quem pediu recebe só a resposta final.
+
+export type DelegateKind = 'claude' | 'codex' | 'antigravity';
+export const DELEGATE_KINDS: DelegateKind[] = ['claude', 'codex', 'antigravity'];
+
+export const KIND_LABEL: Record<DelegateKind, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity (Gemini)' };
+
+/** Subagentes abertos ao mesmo tempo por um agente: cada um gasta tokens do provedor dele. */
+export const MAX_CHILDREN = 3;
+/** Até onde vai a cadeia (quem pediu → subagente → sub-subagente). */
+export const MAX_DEPTH = 2;
+/** Espera do `aguardar`: o fetch do Node desiste de uma resposta depois de 300 s. */
+export const WAIT_DEFAULT_S = 50;
+export const WAIT_MAX_S = 240;
+/** Resposta devolvida a quem pediu; a inteira fica num arquivo. */
+export const REPLY_MAX = 6000;
+
+/** Aceita "gemini" e "claude-code" como sinônimos, sem diferença de maiúsculas. */
+export function parseKind(v: unknown): DelegateKind | undefined {
+  const s = String(v ?? '').trim().toLowerCase();
+  if (s === 'gemini' || s === 'agy') return 'antigravity';
+  if (s === 'claude-code' || s === 'claude code') return 'claude';
+  return (DELEGATE_KINDS as string[]).includes(s) ? (s as DelegateKind) : undefined;
+}
+
+const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+export interface BriefInput {
+  parentName: string;
+  parentKind: DelegateKind;
+  project: string;
+  cwd: string;
+  task: string;
+  /** Pedidos recentes de quem pediu (os últimos primeiro a sair). */
+  prompts: string[];
+  todos: string[];
+  activity?: string;
+  branch?: string;
+  nowFile: string;
+  memory: boolean;
+}
+
+/** O que o subagente recebe no começo da sessão: a tarefa e um resumo curto de quem pediu. */
+export function delegationBrief(b: BriefInput): string {
+  const out = [
+    `# Tarefa delegada por ${b.parentName} (${KIND_LABEL[b.parentKind]})`,
+    `Você é um subagente aberto pelo AI Office a pedido de ${b.parentName}, que trabalha no projeto ${b.project} (\`${b.cwd}\`${b.branch ? `, branch ${b.branch}` : ''}). Faça só esta tarefa. Ao terminar, responda com o resultado em poucas linhas (o que fez, os arquivos, o que ficou pendente): essa resposta final é o que volta para ${b.parentName}.`,
+    `## Tarefa\n${b.task.trim()}`,
+  ];
+  const act: string[] = [];
+  const prompts = b.prompts.slice(-3).map((p) => cut(p.replace(/\s+/g, ' ').trim(), 300)).filter(Boolean);
+  if (prompts.length) act.push(`Pedidos recentes que ${b.parentName} recebeu:\n${prompts.map((p) => `- ${p}`).join('\n')}`);
+  const todos = b.todos.slice(0, 8).map((t) => cut(t, 160));
+  if (todos.length) act.push(`Tarefas abertas de ${b.parentName}:\n${todos.map((t) => `- ${t}`).join('\n')}`);
+  if (b.activity) act.push(`Fazendo agora: ${cut(b.activity, 160)}`);
+  if (act.length) out.push(`## A atividade de ${b.parentName} (resumo do escritório)\n${act.join('\n\n')}`);
+  const where = [`o quadro da sala (\`${b.nowFile}\`) diz o que cada agente está fazendo`];
+  if (b.memory) where.unshift('as decisões anteriores estão no ai-memory do projeto (`memory_query`)');
+  out.push(`Se precisar de mais contexto, ${where.join('; ')}. Não leia a conversa de ${b.parentName}.`);
+  return out.join('\n\n');
+}
+
+/** A mensagem que o escritório digita no terminal do subagente (uma linha só). */
+export function delegationPrompt(parentName: string): string {
+  return `[AI Office] Faça a tarefa que ${parentName} delegou a você: ela está no contexto desta sessão. Termine respondendo o resultado em poucas linhas.`;
+}
+
+export type ChildState = 'trabalhando' | 'terminou' | 'esperando aprovação' | 'saiu';
+
+export interface ChildView {
+  id: string;
+  name: string;
+  kind: DelegateKind;
+  state: ChildState;
+  activity?: string;
+  reply?: string;
+  replyFile?: string;
+}
+
+/** O que quem pediu lê: o estado e, se terminou, só a resposta final (cortada; a inteira num arquivo). */
+export function childText(c: ChildView): string {
+  const who = `${c.name} (${KIND_LABEL[c.kind]}, id ${c.id})`;
+  if (c.state === 'terminou' || (c.state === 'saiu' && c.reply)) {
+    const reply = c.reply ?? '';
+    const body = reply.length > REPLY_MAX ? `${reply.slice(0, REPLY_MAX)}\n\n… (resposta inteira em ${c.replyFile})` : reply;
+    return `${who} ${c.state === 'saiu' ? 'saiu do escritório; a última resposta foi' : 'terminou'}:\n\n${body || '(sem texto na resposta)'}`;
+  }
+  if (c.state === 'saiu') return `${who} saiu do escritório sem responder.`;
+  if (c.state === 'esperando aprovação') return `${who} está esperando o usuário aprovar algo no escritório. Avise o usuário e chame aguardar de novo.`;
+  return `${who} ainda está trabalhando${c.activity ? `: ${cut(c.activity, 160)}` : ''}. Chame aguardar de novo para esperar mais.`;
+}

@@ -638,3 +638,98 @@ describe('contexto grande: aviso na volta do agente', () => {
     expect([agoText(30_000), agoText(40 * 60_000), agoText(3 * 3600_000), agoText(72 * 3600_000)]).toEqual(['1 min', '40 min', '3 h', '3 dias']);
   });
 });
+
+describe('multi-telas', () => {
+  const s = (agentId: string, project: string, usedAt: number, pinned = false): logic.GridSlot => ({ agentId, project, usedAt, pinned });
+
+  it('abre até 4 telas, uma por projeto', () => {
+    let slots: logic.GridSlot[] = [];
+    for (const [i, p] of ['a', 'b', 'c', 'd'].entries()) slots = logic.gridOpen(slots, `ag-${p}`, `r:${p}`, i).slots;
+    expect(slots.map((x) => x.agentId)).toEqual(['ag-a', 'ag-b', 'ag-c', 'ag-d']);
+  });
+
+  it('agente já aberto só marca o uso; outro agente do mesmo projeto troca o da tela, no mesmo lugar', () => {
+    const slots = [s('a1', 'r:a', 1), s('b1', 'r:b', 2)];
+    expect(logic.gridOpen(slots, 'b1', 'r:b', 9).slots).toEqual([s('a1', 'r:a', 1), s('b1', 'r:b', 9)]);
+    expect(logic.gridOpen(slots, 'a2', 'r:a', 9)).toEqual({ slots: [s('a2', 'r:a', 9), s('b1', 'r:b', 2)], replaced: 'a1' });
+  });
+
+  it('com as 4 ocupadas, o projeto novo entra no lugar da tela sem pin usada há mais tempo', () => {
+    const slots = [s('a', 'r:a', 1, true), s('b', 'r:b', 5), s('c', 'r:c', 3), s('d', 'r:d', 4)];
+    const out = logic.gridOpen(slots, 'e', 'r:e', 10);
+    expect(out.replaced).toBe('c');
+    expect(out.slots.map((x) => x.agentId)).toEqual(['a', 'b', 'e', 'd']);
+  });
+
+  it('tela com pin não é trocada nem pelo mesmo projeto; todas com pin: nada muda', () => {
+    const pinned = [s('a1', 'r:a', 1, true)];
+    expect(logic.gridOpen(pinned, 'a2', 'r:a', 2).slots.map((x) => x.agentId)).toEqual(['a1', 'a2']);
+    const full = ['a', 'b', 'c', 'd'].map((p, i) => s(p, `r:${p}`, i, true));
+    expect(logic.gridOpen(full, 'e', 'r:e', 9)).toEqual({ slots: full, full: true });
+  });
+
+  it('pin, fechar, quem saiu do escritório e o que vem do navegador', () => {
+    const slots = [s('a', 'r:a', 1), s('b', 'r:b', 2)];
+    expect(logic.gridTogglePin(slots, 'a')[0].pinned).toBe(true);
+    expect(logic.gridClose(slots, 'a')).toEqual([s('b', 'r:b', 2)]);
+    expect(logic.gridPrune(slots, [{ id: 'b' }])).toEqual([s('b', 'r:b', 2)]);
+    expect(logic.gridPrune(slots, [{ id: 'a' }, { id: 'b' }])).toBe(slots);
+    expect(logic.gridProject({ roomId: 'r', projectId: undefined })).toBe('r:');
+    expect(logic.gridParse('[{"agentId":"a","project":"r:","pinned":1,"usedAt":"3"},{"x":1}]')).toEqual([s('a', 'r:', 3, true)]);
+    expect(logic.gridParse('lixo')).toEqual([]);
+  });
+});
+
+describe('consumo: sessão de cada IA', () => {
+  const now = Date.parse('2026-11-30T15:00:00');
+  const H = 3600_000;
+  const tokens = { input: 1000, output: 200, cacheWrite: 0, cacheRead: 3000 };
+
+  it('limites oficiais com o plano, estimativa quando o CLI não informa', () => {
+    const cards = logic.providerCards(
+      [
+        { source: 'claude', window: { start: now - H, end: now + 4 * H, official: false, tokens, cost: 1.5, responses: 3 } },
+        {
+          source: 'codex',
+          plan: { fiveHour: { usedPct: 85, resetsAt: now + 2 * H }, sevenDay: { usedPct: 4, resetsAt: now + 72 * H }, planType: 'plus', updatedAt: now },
+          window: { start: now - 3 * H, end: now + 2 * H, official: true, tokens, cost: 0, responses: 1 },
+        },
+        { source: 'antigravity', lastAt: now - 6 * H },
+      ],
+      now,
+    );
+    expect(cards.map((c) => c.label)).toEqual(['Claude Code', 'Codex', 'Antigravity (Gemini)']);
+    expect(cards[0]).toMatchObject({ limits: [], tokens: '4,2 mil tokens · 3 respostas' });
+    expect(cards[0].session).toContain('(estimada)');
+    expect(cards[0].note).toContain('Estimativa');
+    expect(cards[1].limits.map((l) => [l.name, l.pct, l.high])).toEqual([['Sessão (5 h)', 85, true], ['Semana', 4, false]]);
+    expect(cards[1].note).toBe('Número oficial do Codex (plano plus).');
+    expect(cards[1].tokens).toContain('1 resposta');
+    expect(cards[2]).toMatchObject({ session: 'Sem sessão aberta', limits: [] });
+    expect(cards[2].tokens).toBeUndefined();
+    expect(cards[2].note).toContain('não informa o limite');
+  });
+});
+
+describe('explorador: leitura de markdown', () => {
+  it('só markdown abre na leitura', () => {
+    expect(['README.md', 'docs/x.MARKDOWN', 'a.mdx', 'a.txt', 'md'].map(logic.isMarkdown)).toEqual([true, true, true, false, false]);
+  });
+
+  it('âncora dos títulos como no GitHub', () => {
+    expect(logic.headingSlug('Memória dos agentes (ai-memory)')).toBe('memória-dos-agentes-ai-memory');
+    expect(logic.headingSlug(' Sala de guerra! ')).toBe('sala-de-guerra');
+  });
+
+  it('links: site em outra aba, título do arquivo, arquivo do projeto; nada fora dele nem esquemas estranhos', () => {
+    expect(logic.mdLinkTarget('docs/guia.md', 'https://x.dev/a')).toEqual({ kind: 'external', url: 'https://x.dev/a' });
+    expect(logic.mdLinkTarget('docs/guia.md', '#sala-de-guerra')).toEqual({ kind: 'anchor', id: 'sala-de-guerra' });
+    expect(logic.mdLinkTarget('docs/guia.md', '../README.md#testes')).toEqual({ kind: 'file', path: 'README.md', anchor: 'testes' });
+    expect(logic.mdLinkTarget('docs/guia.md', './img/a%20b.md')).toEqual({ kind: 'file', path: 'docs/img/a b.md' });
+    expect(logic.mdLinkTarget('docs/guia.md', '/server/app.ts')).toEqual({ kind: 'file', path: 'server/app.ts' });
+    expect(logic.mdLinkTarget('README.md', '../../etc/passwd')).toBeUndefined();
+    expect(logic.mdLinkTarget('README.md', 'javascript:alert(1)')).toBeUndefined();
+    expect(logic.mdLinkTarget('README.md', 'file:///etc/passwd')).toBeUndefined();
+    expect(logic.mdLinkTarget('README.md', '//evil.com/x')).toBeUndefined();
+  });
+});

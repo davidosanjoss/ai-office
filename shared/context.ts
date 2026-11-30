@@ -78,19 +78,33 @@ export function shouldSaveOnStop(o: { state: ContextState | undefined; policy: C
 }
 
 /** O `reason` do Stop bloqueado: o que o agente faz antes de parar de vez. */
-export function saveReason(o: { memory: boolean; file: string; tokens: number }): string {
+/** Primeira linha da resposta em que o agente registra o que importa (o escritório grava dali em diante). */
+export const SAVED_HEADING = '# Memória da conversa';
+
+/**
+ * O pedido do Stop. O registro vem como resposta, e o escritório grava o arquivo: assim a sessão não
+ * precisa de --add-dir na pasta de contexto (o Claude Code pedia para confiar nela a cada sessão).
+ */
+export function saveReason(o: { memory: boolean; tokens: number }): string {
   const k = Math.round(o.tokens / 1000);
   return [
     `[AI Office] Esta conversa passou de ${k} mil tokens. Enquanto o cache dela ainda vale, registre o que uma sessão nova precisaria saber para continuar sem reler tudo:`,
     '- as decisões tomadas e o porquê;',
     '- o que foi feito (arquivos, branches, PRs, comandos importantes);',
     '- o que falta, na ordem, e qualquer pegadinha descoberta.',
-    `Grave isso em markdown, curto e direto, no arquivo ${o.file} (substitua o que houver).`,
     o.memory ? 'Grave também no ai-memory (memory_write_page) o que valer para os outros agentes do projeto.' : '',
-    'Depois responda só "Memória gravada." e pare. Não continue a tarefa.',
+    `Escreva o registro como a sua resposta, em markdown, curto e direto, começando pela linha "${SAVED_HEADING}". O AI Office guarda essa resposta para a próxima sessão: não grave arquivo. Depois pare; não continue a tarefa.`,
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+/** O registro dentro da resposta do agente: do título em diante (ou a resposta inteira, se ele esqueceu o título). */
+export function savedFromAnswer(answer: string | undefined): string | undefined {
+  const text = answer?.trim();
+  if (!text) return undefined;
+  const at = text.indexOf(SAVED_HEADING);
+  return `${at >= 0 ? text.slice(at) : text}\n`;
 }
 
 /** O que fazer na volta de um agente: retomar a conversa, perguntar, ou já abrir uma sessão nova. */
@@ -107,7 +121,8 @@ export function returnChoice(state: ContextState | undefined, policy: ContextPol
  */
 export function returnCosts(state: ContextState, price: Price | undefined): { retomar: number; nova: number } | undefined {
   if (!price) return undefined;
-  const write = state.ttlMs === CACHE_TTL_5M_MS ? price.cacheWrite5m : price.cacheWrite1h;
+  // OpenAI e Google não cobram escrita de cache: reler a conversa fria custa a entrada cheia.
+  const write = (state.ttlMs === CACHE_TTL_5M_MS ? price.cacheWrite5m : price.cacheWrite1h) || price.input;
   return { retomar: (state.tokens * write) / 1e6, nova: (FRESH_TOKENS * write) / 1e6 };
 }
 

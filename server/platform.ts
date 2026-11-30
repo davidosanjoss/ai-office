@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const isWindows = process.platform === 'win32';
 
@@ -8,6 +9,18 @@ export const PORT = Number(process.env.AI_OFFICE_PORT ?? 7420);
 // Só escuta em loopback: o servidor dá acesso a shell.
 export const HOST = '127.0.0.1';
 export const DATA_DIR = process.env.AI_OFFICE_DATA ?? path.join(os.homedir(), '.ai-office');
+
+/** O MCP do escritório (delegar a subagentes de outros provedores), que todo agente recebe. */
+export const OFFICE_MCP_SCRIPT = fileURLToPath(new URL('../hooks/office-mcp.mjs', import.meta.url));
+
+/** Como abrir o MCP do escritório; com `agentId`, as variáveis vão explícitas (o Codex não repassa o ambiente). */
+export function officeMcpServer(agentId?: string): { command: string; args: string[]; env?: Record<string, string> } {
+  return {
+    command: process.execPath,
+    args: [OFFICE_MCP_SCRIPT],
+    ...(agentId ? { env: { AI_OFFICE_URL: `http://${HOST}:${PORT}`, AI_OFFICE_AGENT_ID: agentId } } : {}),
+  };
+}
 // Configuráveis para os testes apontarem para pastas temporárias e um Claude falso.
 export const CLAUDE_DIR = process.env.AI_OFFICE_CLAUDE_DIR ?? path.join(os.homedir(), '.claude');
 

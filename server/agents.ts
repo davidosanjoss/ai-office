@@ -8,14 +8,14 @@ import { findTranscript } from './discover.ts';
 import { addWorktree } from './git.ts';
 import { modelLaunch, modelsForAgent, modelsLabel } from '../shared/models.ts';
 import { antigravityArgs, ensureAgyPlugin, setAgyPrompt } from './antigravity.ts';
-import { codexArgs } from './codex.ts';
+import { codexArgs, setCodexPrompt } from './codex.ts';
 import { agyHasMemory, claudeWiring, codexMemory } from './memory.ts';
 import { nowText, projectOf, roomContext } from './projects.ts';
 import { agentMovedOn } from './permissions.ts';
 import { forgetShells } from './live.ts';
-import { CLAUDE_DIR, CODEX_DIR, DATA_DIR, HOST, PORT, antigravityBin, claudeBin, codexBin, defaultShell, isWindows, ptyCommand } from './platform.ts';
+import { CLAUDE_DIR, CODEX_DIR, DATA_DIR, HOST, PORT, officeMcpServer, antigravityBin, claudeBin, codexBin, defaultShell, isWindows, ptyCommand } from './platform.ts';
 import { store } from './store.ts';
-import { CONTEXT_DIR, buildDossier, contextInfo, setPendingDossier } from './context.ts';
+import { buildDossier, contextInfo, setPendingDossier } from './context.ts';
 
 const HOOK_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'office-hook.mjs');
 const PERMISSION_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'office-permission.mjs');
@@ -59,7 +59,8 @@ function hookSettings() {
   const statusLine = { type: 'command', command: `"${process.execPath}" "${STATUSLINE_SCRIPT}"` };
   // Pedidos de permissão e perguntas também aparecem no escritório (o hook espera a sua resposta lá).
   hooks.PermissionRequest = [{ matcher: '', hooks: [{ type: 'command', command: `"${process.execPath}" "${PERMISSION_SCRIPT}"`, timeout: 600 }] }];
-  return { hooks, statusLine };
+  // Esperar um subagente só lê: não precisa de aprovação a cada vez. Delegar e enviar pedem.
+  return { hooks, statusLine, permissions: { allow: ['mcp__ai-office__aguardar'] } };
 }
 fs.writeFileSync(SETTINGS_FILE, JSON.stringify(hookSettings(), null, 2));
 
@@ -192,7 +193,15 @@ export function createShell(roomId: string, opts: { incidentId?: string; project
 
 export async function createAgent(
   roomId: string,
-  opts: { name?: string; worktree?: boolean; incidentId?: string; projectId?: string; kind?: 'claude' | 'codex' | 'antigravity' },
+  opts: {
+    name?: string;
+    worktree?: boolean;
+    incidentId?: string;
+    projectId?: string;
+    kind?: 'claude' | 'codex' | 'antigravity';
+    /** Ajusta o agente antes de o processo abrir (a delegação prepara a tarefa do SessionStart). */
+    setup?: (agent: Agent) => void;
+  },
 ): Promise<Agent> {
   const room = store.rooms.get(roomId);
   if (!room) throw new Error('Sala não encontrada');
@@ -228,6 +237,7 @@ export async function createAgent(
     // Contratado para um incidente: vai direto para a sala de guerra e sai quando ela fecha.
     ...(opts.incidentId ? { incidentId: opts.incidentId, forIncident: true } : {}),
   };
+  opts.setup?.(agent);
   store.putAgent(agent);
   spawn(agent, false);
   store.log(id, opts.incidentId ? `${name} foi chamado para a sala de guerra` : `${name} entrou na sala`, 'system');
@@ -243,7 +253,7 @@ export async function createAgent(
 export async function resumeAgent(id: string, mode?: 'retomar' | 'nova') {
   const agent = store.agents.get(id);
   if (!agent || running.has(id)) return;
-  if (agent.kind !== 'shell' && agent.kind !== 'codex' && agent.kind !== 'antigravity' && (mode ?? (contextInfo(agent).choice === 'nova' ? 'nova' : 'retomar')) === 'nova') return freshAgent(id);
+  if (agent.kind !== 'shell' && (mode ?? (contextInfo(agent).choice === 'nova' ? 'nova' : 'retomar')) === 'nova') return freshAgent(id);
   appendScrollback(id, '\r\n\x1b[2m──── reaberto ────\x1b[0m\r\n');
   if (agent.kind === 'shell') {
     store.patchAgent(id, { status: 'idle', exitCode: undefined });
@@ -273,12 +283,14 @@ export async function resumeAgent(id: string, mode?: 'retomar' | 'nova') {
  */
 export async function freshAgent(id: string) {
   const agent = store.agents.get(id);
-  if (!agent || agent.kind === 'shell' || agent.kind === 'codex' || agent.kind === 'antigravity') return;
+  if (!agent || agent.kind === 'shell') return;
   if (running.has(id)) await stopAgent(id);
   const current = store.agents.get(id);
   if (!current || running.has(id)) return;
   const text = await buildDossier(current);
-  const sessionId = randomUUID();
+  // No Claude o escritório escolhe o ID da sessão nova; no Codex e no Antigravity ele nasce na
+  // sessão e chega no SessionStart.
+  const sessionId = current.kind === 'codex' || current.kind === 'antigravity' ? '' : randomUUID();
   appendScrollback(id, '\r\n\x1b[2m──── sessão nova com resumo ────\x1b[0m\r\n');
   store.patchAgent(id, {
     sessionId,
@@ -341,7 +353,10 @@ function spawn(agent: Agent, resume: boolean) {
     const project = projectOf(room, agent.projectId);
     const floor = store.floors.get(room.floorId ?? '');
     const models = modelsForAgent(project.models, 'codex');
-    args = codexArgs(agent, resume, models?.mode === 'unico' ? models.model : undefined, agentPromptFile(agent, room, floor));
+    const promptFile = agentPromptFile(agent, room, floor);
+    // As instruções da sala entram como texto no SessionStart (o developer_instructions só aponta o arquivo).
+    setCodexPrompt(agent.id, promptFile);
+    args = codexArgs(agent, resume, models?.mode === 'unico' ? models.model : undefined, promptFile);
     store.patchAgent(agent.id, { models: modelsLabel(models) });
     modelEnv = { CODEX_HOME: CODEX_DIR };
   } else if (isAgy) {
@@ -362,10 +377,10 @@ function spawn(agent: Agent, resume: boolean) {
     const projectModels = modelsForAgent(project.models, 'claude');
     const models = modelLaunch(projectModels);
     modelEnv = models.env;
-    // A pasta do contexto: onde o agente grava o que importa quando a conversa fica grande.
-    fs.mkdirSync(CONTEXT_DIR, { recursive: true });
-    const dirs = [...(project.path === room.path ? [] : [room.path]), CONTEXT_DIR];
-    args = [...claudeArgs(agent.sessionId, resume, files.settings, agentPromptFile(agent, room, floor), dirs), ...models.args];
+    // Só a raiz da sala entra como pasta extra. A de contexto (~/.ai-office/contexto) não: o Claude Code
+    // pedia para confiar nela a cada sessão, e quem grava ali é o escritório, não o agente.
+    const dirs = project.path === room.path ? [] : [room.path];
+    args = [...claudeArgs(agent.sessionId, resume, files.settings, agentPromptFile(agent, room, floor), dirs), '--mcp-config', officeMcpFile(agent.id), ...models.args];
     const label = modelsLabel(projectModels);
     if (agent.models !== label) store.patchAgent(agent.id, { models: label });
   }
@@ -419,6 +434,15 @@ function spawn(agent: Agent, resume: boolean) {
     });
     store.log(agent.id, reason ? `${agent.name} não conseguiu abrir: ${reason}` : `${agent.name} encerrou a sessão (código ${exitCode})`, 'system');
   });
+}
+
+/** O MCP do escritório para uma sessão do Claude Code (delegar a subagentes de outros provedores). */
+function officeMcpFile(agentId: string): string {
+  const dir = path.join(DATA_DIR, 'mcp');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${agentId}.json`);
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { 'ai-office': { type: 'stdio', ...officeMcpServer(agentId) } } }, null, 2));
+  return file;
 }
 
 /** A statusline que você configurou no Claude Code (o escritório põe a dele e roda a sua dentro). */

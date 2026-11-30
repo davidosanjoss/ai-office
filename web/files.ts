@@ -7,6 +7,7 @@ import { uiFontSize } from './terminals.ts';
 import type * as Monaco from 'monaco-editor';
 import type { CommitDetail, CommitLog, CommitSummary, DirEntry, DirListing, FileChange, FileContent, GitInfo, GitRef, RefCompare, SearchResult } from '../shared/types.ts';
 import * as logic from './logic.ts';
+import { renderMarkdown } from './markdown.ts';
 
 type MonacoModule = typeof import('./monaco.ts');
 
@@ -87,6 +88,8 @@ export class Explorer {
   private saving = false;
   /** O arquivo aberto aparece lado a lado com o último commit. */
   private showingChanges = false;
+  /** Markdown aberto na leitura (formatado) em vez do editor. */
+  private reading = false;
 
   // Busca
   private searchCase = false;
@@ -152,6 +155,8 @@ export class Explorer {
     $('#files-save').addEventListener('click', () => this.save());
     $('#files-undo').addEventListener('click', () => this.undoEdit());
     $('#files-changes-btn').addEventListener('click', () => this.toggleChanges());
+    $('#files-read-btn').addEventListener('click', () => this.setReading(!this.reading));
+    $('#files-preview').addEventListener('click', (e) => this.onPreviewClick(e));
     $('#files-restore').addEventListener('click', () => this.restore());
     $('#files-msg').addEventListener('click', (e) => {
       const act = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-act]')?.dataset.act;
@@ -280,7 +285,7 @@ export class Explorer {
     this.deps.onModeChange(mode);
     if (mode === 'git') return;
     if (mode === 'files') {
-      this.showPane(this.open ? (this.showingChanges ? 'changes' : 'editor') : 'empty');
+      this.showPane(this.open ? (this.showingChanges ? 'changes' : this.reading ? 'preview' : 'editor') : 'empty');
       this.renderBar();
     } else {
       if (this.diff) this.showPane('diff');
@@ -361,8 +366,9 @@ export class Explorer {
     models?.modified.dispose();
   }
 
-  private showPane(pane: 'editor' | 'changes' | 'diff' | 'empty', text?: string) {
+  private showPane(pane: 'editor' | 'preview' | 'changes' | 'diff' | 'empty', text?: string) {
     $('#files-editor').hidden = pane !== 'editor';
+    $('#files-preview').hidden = pane !== 'preview';
     $('#files-changes').hidden = pane !== 'changes';
     $('#files-diff').hidden = pane !== 'diff';
     const empty = $('#files-empty');
@@ -551,6 +557,8 @@ export class Explorer {
     await this.openFile(file);
     if (this.open?.path !== file || this.open.ref) return;
     if (this.showingChanges) await this.toggleChanges();
+    // A linha encontrada fica no editor (a leitura não tem linhas).
+    if (this.reading) this.setReading(false);
     this.renderResults();
     document.querySelector(`#files-results button[data-path="${CSS.escape(file)}"]${line ? `[data-line="${line}"]` : ''}`)?.classList.add('current');
     if (!line || !this.editor) return;
@@ -614,10 +622,46 @@ export class Explorer {
     this.showingChanges = false;
     this.selected = file;
     this.selectedKind = 'file';
-    this.showPane('editor');
-    this.renderBar();
+    // Markdown abre formatado, para ler; "Editar" vai para o editor.
+    this.reading = logic.isMarkdown(file);
+    this.showMain();
     this.renderTree();
-    this.editor!.focus();
+  }
+
+  /** O arquivo aberto: formatado (markdown na leitura) ou no editor. */
+  private showMain() {
+    if (this.reading && this.open && logic.isMarkdown(this.open.path)) {
+      renderMarkdown($('#files-preview'), this.editor?.getModel()?.getValue() ?? '');
+      this.showPane('preview');
+      $('#files-preview').scrollTop = 0;
+    } else {
+      this.reading = false;
+      this.showPane('editor');
+      this.editor?.focus();
+    }
+    this.renderBar();
+  }
+
+  private setReading(on: boolean) {
+    if (!this.open || this.showingChanges) return;
+    this.reading = on;
+    this.showMain();
+  }
+
+  /** Links da leitura: site em outra aba, título do arquivo, ou outro arquivo do projeto no explorador. */
+  private onPreviewClick(e: MouseEvent) {
+    const a = (e.target as HTMLElement).closest<HTMLAnchorElement>('a[href]');
+    if (!a || !this.open) return;
+    e.preventDefault();
+    const target = logic.mdLinkTarget(this.open.path, a.getAttribute('href') ?? '');
+    if (!target) return;
+    if (target.kind === 'external') window.open(target.url, '_blank', 'noopener,noreferrer');
+    else if (target.kind === 'anchor') document.getElementById(target.id)?.scrollIntoView({ block: 'start' });
+    else {
+      this.openFile(target.path).then(() => {
+        if (target.anchor && this.reading && this.open?.path === target.path) document.getElementById(target.anchor)?.scrollIntoView({ block: 'start' });
+      });
+    }
   }
 
   /** Fecha o arquivo do editor e o lado "último commit" da tela de alterações. */
@@ -701,9 +745,7 @@ export class Explorer {
     if (!open) return;
     if (this.showingChanges) {
       this.showingChanges = false;
-      this.showPane('editor');
-      this.renderBar();
-      this.editor?.focus();
+      this.showMain();
       return;
     }
     if (typeof open.head !== 'string') return;
@@ -731,7 +773,7 @@ export class Explorer {
 
   private setBar(path: string, msg: string, kind = '') {
     $('#files-path').textContent = path;
-    for (const id of ['#files-save', '#files-undo', '#files-changes-btn', '#files-restore']) $(id).hidden = true;
+    for (const id of ['#files-save', '#files-undo', '#files-changes-btn', '#files-restore', '#files-read-btn']) $(id).hidden = true;
     const el = $('#files-msg');
     el.className = kind;
     el.textContent = msg;
@@ -751,13 +793,17 @@ export class Explorer {
       showingChanges: this.showingChanges,
     });
     const save = $<HTMLButtonElement>('#files-save');
-    save.hidden = !ui.save;
+    // Na leitura do markdown, o Salvar só aparece se há edição por salvar.
+    save.hidden = !ui.save || (this.reading && !dirty);
     save.disabled = !dirty;
     $('#files-undo').hidden = !ui.undoEdit;
     const changes = $('#files-changes-btn');
     changes.hidden = !ui.changes;
     changes.textContent = this.showingChanges ? 'Voltar ao editor' : 'Ver alterações';
     $('#files-restore').hidden = !ui.restore;
+    const read = $('#files-read-btn');
+    read.hidden = !open || !logic.isMarkdown(open.path) || this.showingChanges;
+    read.textContent = this.reading ? (open?.ref ? 'Ver o texto' : 'Editar') : 'Ler';
     const el = $('#files-msg');
     el.className = kind;
     el.innerHTML = esc(msg);
@@ -1010,7 +1056,7 @@ export class Explorer {
     const d = this.diff;
     $('#files-path').textContent = d?.path ?? '';
     $('#files-note').textContent = d?.label ?? '';
-    for (const id of ['#files-save', '#files-undo', '#files-changes-btn', '#files-restore']) $(id).hidden = true;
+    for (const id of ['#files-save', '#files-undo', '#files-changes-btn', '#files-restore', '#files-read-btn']) $(id).hidden = true;
     const el = $('#files-msg');
     el.className = '';
     el.innerHTML = d ? '<button class="btn small ghost" data-act="edit" title="Abrir o arquivo da pasta no editor">Editar na pasta</button>' : '';
@@ -1024,6 +1070,8 @@ export class Explorer {
     for (let dir = logic.parentPath(file); dir; dir = logic.parentPath(dir)) this.expanded.add(dir);
     await this.reloadTree();
     await this.openFile(file);
+    // Veio de "editar": o markdown abre no editor, não na leitura.
+    if (this.reading) this.setReading(false);
   }
 }
 

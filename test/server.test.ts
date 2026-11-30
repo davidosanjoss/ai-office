@@ -1122,17 +1122,31 @@ describe('sala de guerra', () => {
 });
 
 describe('contexto grande', () => {
+  it('regressão: a sessão do agente não abre com --add-dir da pasta de contexto (o Claude Code pedia para confiar nela a cada sessão)', async () => {
+    const room = await newRoom('contexto-dir');
+    const a = await hire(room);
+    await waitStatus(a.id, 'idle');
+    const { CONTEXT_DIR } = await import('../server/context.ts');
+    expect(ws.out(a.id)).toContain('FAKE CLAUDE');
+    expect(ws.out(a.id)).not.toContain(CONTEXT_DIR);
+  });
+
   it('passou do limite com o cache quente: o Stop pede para gravar, uma vez por travessia; cache frio não pede', async () => {
     const room = await newRoom('contexto');
     const a = await hire(room);
     await waitStatus(a.id, 'idle');
     const { savedFile } = await import('../server/context.ts');
 
+    // O agente não recebe a pasta de contexto: quem grava ali é o escritório.
+    expect(ws.out(a.id)).not.toMatch(/add-dir=.*contexto/);
     ws.type(a.id, 'contexto 600000 0\r');
-    await waitOutput(a.id, `stop=block arquivo=${savedFile(a.id)}`);
-    // A vez seguinte (a da gravação) termina normalmente: o Stop dela vem com stop_hook_active.
+    await waitOutput(a.id, 'stop=block');
+    // A vez seguinte (a da gravação) termina normalmente: o Stop dela vem com stop_hook_active, e o
+    // escritório grava a resposta do agente, do título em diante.
     await waitOutput(a.id, 'stop2=ok');
     expect(agentState(a.id)?.contextSaved).toBe(true);
+    await waitFor(() => fs.existsSync(savedFile(a.id)), 3000, 'o registro gravado');
+    expect(fs.readFileSync(savedFile(a.id), 'utf8')).toBe('# Memória da conversa\n\n- Decidimos usar a fila X.\n- Falta o PR.\n');
 
     // Já gravou nesta travessia: o próximo Stop deixa parar.
     ws.clear(a.id);
@@ -1204,5 +1218,84 @@ describe('contexto grande', () => {
     expect(off.defaults?.context).toBe('desligado');
     expect((await api<Floor>('PATCH', `/api/floors/${floor.id}`, { defaults: { context: 'avisar' } })).data.defaults).toBeUndefined();
     expect((await api<Floor>('PATCH', `/api/floors/${floor.id}`, { defaults: { context: 'qualquer' } })).data.defaults).toBeUndefined();
+  });
+});
+
+describe('delegação entre provedores (MCP do escritório)', () => {
+  const tool = (agentId: string, name: string, args: Record<string, unknown> = {}) => api<{ text?: string; error?: string }>('POST', '/api/delegacao', { agentId, tool: name, args });
+
+  /** O MCP do escritório de verdade (hooks/office-mcp.mjs), falando JSON-RPC por linha. */
+  async function mcp(env: Record<string, string | undefined>, messages: object[]): Promise<any[]> {
+    const { spawn } = await import('node:child_process');
+    const script = path.resolve('hooks/office-mcp.mjs');
+    const proc = spawn(process.execPath, [script], { env: { ...process.env, AI_OFFICE_URL: undefined, AI_OFFICE_AGENT_ID: undefined, ...env } as NodeJS.ProcessEnv });
+    let out = '';
+    proc.stdout.on('data', (c) => (out += c));
+    for (const m of messages) proc.stdin.write(`${JSON.stringify(m)}\n`);
+    const ids = messages.filter((m: any) => m.id !== undefined).length;
+    await waitFor(() => out.split('\n').filter(Boolean).length >= ids, 8000, 'respostas do MCP');
+    proc.kill();
+    return out.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  }
+
+  it('Claude pede um subagente: ele abre com a tarefa, o escritório digita "faça a tarefa", e quem pediu recebe só a resposta final', async () => {
+    const room = await newRoom('delega');
+    const parent = await hire(room, { name: 'Ana' });
+    await waitStatus(parent.id, 'idle');
+    // A sessão do Claude abre com o MCP do escritório, apontando para o próprio agente.
+    await waitOutput(parent.id, `mcp=ai-office:${parent.id}`);
+
+    const { status, data } = await tool(parent.id, 'delegar', { provedor: 'claude', tarefa: 'Escreva o teste do parser.' });
+    expect(status, JSON.stringify(data)).toBe(200);
+    const child = await waitFor(() => [...store.agents.values()].find((a) => a.delegatedBy?.id === parent.id), 5000, 'subagente');
+    expect(data.text).toContain(`id ${child.id}`);
+    expect(child).toMatchObject({ roomId: room.id, kind: 'claude', delegatedBy: { id: parent.id, name: 'Ana' } });
+    ws.send({ t: 'attach', id: child.id });
+    // A tarefa entra no SessionStart; a mensagem digitada é uma linha só.
+    await waitOutput(child.id, 'contexto-inicial=# Tarefa delegada por Ana (Claude Code)');
+    await waitOutput(child.id, 'feito: [AI Office] Faça a tarefa que Ana delegou a você');
+
+    const done = await tool(parent.id, 'aguardar', { id: child.id, segundos: 10 });
+    expect(done.data.text).toMatch(/^\S+ \(Claude Code, id \w+\) terminou:\n\nfeito: \[AI Office\] Faça a tarefa/);
+
+    // Mais uma mensagem: digitada, e o aguardar espera a resposta nova.
+    expect((await tool(parent.id, 'enviar', { id: child.id, mensagem: 'agora o\nREADME' })).data.text).toContain('entregue');
+    const again = await tool(parent.id, 'aguardar', { id: child.id, segundos: 10 });
+    expect(again.data.text).toContain('feito: [AI Office] Ana diz: agora o README');
+
+    // Só quem pediu vê o subagente; sem id, a lista.
+    const other = await hire(room, { name: 'Beto' });
+    expect((await tool(other.id, 'aguardar', { id: child.id })).status).toBe(400);
+    expect((await tool(parent.id, 'aguardar', {})).data.text).toContain(`- ${child.id}: `);
+    expect((await tool(other.id, 'aguardar', {})).data.text).toBe('Você não tem subagentes.');
+  });
+
+  it('erros voltam como texto para o agente: provedor sem CLI, tarefa vazia, quem não é do escritório', async () => {
+    const room = await newRoom('delega-erros');
+    const parent = await hire(room);
+    expect((await tool(parent.id, 'delegar', { provedor: 'codex', tarefa: 'x' })).data.error).toContain('Codex CLI não encontrado');
+    expect((await tool(parent.id, 'delegar', { provedor: 'gpt', tarefa: 'x' })).data.error).toContain('claude, codex ou antigravity');
+    expect((await tool(parent.id, 'delegar', { provedor: 'claude', tarefa: ' ' })).data.error).toContain('Descreva a tarefa');
+    expect((await tool(parent.id, 'delegar', { provedor: 'claude', tarefa: 'x', projeto: 'nenhum' })).data.error).toContain('não está na sala');
+    expect((await tool('naoexiste', 'aguardar', {})).status).toBe(404);
+  });
+
+  it('o MCP do escritório: ferramentas só dentro do escritório, e a chamada chega ao servidor', async () => {
+    const room = await newRoom('delega-mcp');
+    const parent = await hire(room);
+    const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } };
+    const [i, list, call] = await mcp({ AI_OFFICE_URL: BASE, AI_OFFICE_AGENT_ID: parent.id }, [
+      init,
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+      { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'aguardar', arguments: {} } },
+    ]);
+    expect(i.result).toMatchObject({ protocolVersion: '2025-06-18', serverInfo: { name: 'ai-office' }, capabilities: { tools: {} } });
+    expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual(['delegar', 'aguardar', 'enviar']);
+    // As descrições entram no contexto de toda sessão: pequenas.
+    expect(JSON.stringify(list.result.tools).length).toBeLessThan(2000);
+    expect(call.result).toEqual({ content: [{ type: 'text', text: 'Você não tem subagentes.' }] });
+    const [, outside] = await mcp({}, [init, { jsonrpc: '2.0', id: 2, method: 'tools/list' }]);
+    expect(outside.result.tools).toEqual([]);
   });
 });
