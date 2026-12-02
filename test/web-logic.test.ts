@@ -707,7 +707,29 @@ describe('consumo: sessão de cada IA', () => {
     expect(cards[1].tokens).toContain('1 resposta');
     expect(cards[2]).toMatchObject({ session: 'Sem sessão aberta', limits: [] });
     expect(cards[2].tokens).toBeUndefined();
-    expect(cards[2].note).toContain('não informa o limite');
+    expect(cards[2].note).toContain('quando um agente Antigravity aberto pelo escritório');
+  });
+
+  it('Antigravity com a cota oficial: Gemini, os modelos de terceiros e o plano', () => {
+    const [card] = logic.providerCards(
+      [
+        {
+          source: 'antigravity',
+          plan: {
+            fiveHour: { usedPct: 1, resetsAt: now + 4 * H },
+            sevenDay: { usedPct: 12.2, resetsAt: now + 100 * H },
+            extra: [{ name: 'Outros modelos (5 h)', usedPct: 90, resetsAt: now + H }],
+            planType: 'Google AI Pro',
+            updatedAt: now,
+          },
+          window: { start: now - H, end: now + 4 * H, official: true, tokens, cost: 0.1, responses: 2 },
+        },
+      ],
+      now,
+    );
+    expect(card.limits.map((l) => [l.name, l.pct, l.high])).toEqual([['Sessão (5 h)', 1, false], ['Semana', 12, false], ['Outros modelos (5 h)', 90, true]]);
+    expect(card.note).toBe('Número oficial do Antigravity (plano Google AI Pro).');
+    expect(card.session).not.toContain('(estimada)');
   });
 });
 

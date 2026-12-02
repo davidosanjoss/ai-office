@@ -7,7 +7,7 @@ import type { Agent, Floor, Room } from '../shared/types.ts';
 import { findTranscript } from './discover.ts';
 import { addWorktree } from './git.ts';
 import { modelLaunch, modelsForAgent, modelsLabel } from '../shared/models.ts';
-import { antigravityArgs, ensureAgyPlugin, setAgyPrompt } from './antigravity.ts';
+import { agySessionSettings, agyUserStatusLine, antigravityArgs, ensureAgyPlugin, setAgyPrompt } from './antigravity.ts';
 import { codexArgs, setCodexPrompt } from './codex.ts';
 import { agyHasMemory, claudeWiring, codexMemory } from './memory.ts';
 import { nowText, projectOf, roomContext } from './projects.ts';
@@ -366,7 +366,7 @@ function spawn(agent: Agent, resume: boolean) {
     const models = modelsForAgent(project.models, 'antigravity');
     const dirs = project.path === room.path ? [] : [room.path];
     setAgyPrompt(agent.id, agentPromptFile(agent, room, floor));
-    args = antigravityArgs(agent, resume, models?.mode === 'unico' ? models.model : undefined, dirs);
+    args = antigravityArgs(agent, resume, models?.mode === 'unico' ? models.model : undefined, dirs, agySessionSettings());
     const label = modelsLabel(models);
     if (agent.models !== label) store.patchAgent(agent.id, { models: label });
   } else if (!isShell) {
@@ -387,7 +387,7 @@ function spawn(agent: Agent, resume: boolean) {
   const cmd = ptyCommand(bin, args);
   const cwd = fs.existsSync(agent.cwd) ? agent.cwd : projectOf(room, agent.projectId).path;
   // Só as sessões de agente reportam eventos ao escritório.
-  const officeEnv = isShell ? {} : { AI_OFFICE_URL: `http://${HOST}:${PORT}`, AI_OFFICE_AGENT_ID: agent.id, ...(isCodex || isAgy ? {} : userStatusLine()) };
+  const officeEnv = isShell ? {} : { AI_OFFICE_URL: `http://${HOST}:${PORT}`, AI_OFFICE_AGENT_ID: agent.id, ...(isCodex ? {} : isAgy ? agyStatusLineEnv() : userStatusLine()) };
 
   const proc = pty.spawn(cmd.file, cmd.args, {
     name: 'xterm-256color',
@@ -443,6 +443,11 @@ function officeMcpFile(agentId: string): string {
   const file = path.join(dir, `${agentId}.json`);
   fs.writeFileSync(file, JSON.stringify({ mcpServers: { 'ai-office': { type: 'stdio', ...officeMcpServer(agentId) } } }, null, 2));
   return file;
+}
+
+function agyStatusLineEnv(): { AI_OFFICE_STATUSLINE?: string } {
+  const cmd = agyUserStatusLine();
+  return cmd ? { AI_OFFICE_STATUSLINE: cmd } : {};
 }
 
 /** A statusline que você configurou no Claude Code (o escritório põe a dele e roda a sua dentro). */

@@ -167,8 +167,11 @@ export async function buildApp(opts: { port?: number } = {}) {
     return { ok: true };
   });
 
-  // Uso oficial do plano, que a statusline das sessões do escritório manda (rate_limits).
-  app.post<{ Body: { rate_limits?: unknown } }>('/api/plano', async (req) => ({ ok: !!recordPlan(req.body?.rate_limits) }));
+  // Uso oficial do plano, que a statusline das sessões do escritório manda: os rate_limits do
+  // Claude Code, ou a cota do Antigravity (quota e plan_tier).
+  app.post<{ Body: { rate_limits?: unknown; antigravity?: unknown } }>('/api/plano', async (req) => ({
+    ok: req.body?.antigravity !== undefined ? !!recordPlan(req.body.antigravity, Date.now(), 'antigravity') : !!recordPlan(req.body?.rate_limits),
+  }));
 
   app.get('/api/versao', async () => officeVersion());
 
@@ -482,7 +485,7 @@ export async function buildApp(opts: { port?: number } = {}) {
     const from = Number(req.query.from) || now - 7 * 24 * 3600 * 1000;
     const to = Number(req.query.to) || now + 1;
     // ler=1 (o painel aberto agora): lê o que há de novo mesmo que a última leitura seja recente.
-    return summarize(await usageRecords(req.query.ler === '1'), { from, to, now, locate: placeOf, prices: prices(), plan: planUsage(), codexPlan: codexPlanUsage() });
+    return summarize(await usageRecords(req.query.ler === '1'), { from, to, now, locate: placeOf, prices: prices(), plan: planUsage(), codexPlan: codexPlanUsage(), agyPlan: planUsage('antigravity') });
   });
 
   /** Outras fontes (Codex, Gemini, um script seu): um registro ou uma lista no formato UsageRecord. */
