@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Statusline das sessões abertas pelo escritório. O Claude Code passa aqui, a cada atualização, o
-// uso oficial do plano (rate_limits: janela de 5 horas e semana, com a hora de reiniciar): ele vai
-// para o escritório, que mostra no painel de consumo. A linha mostrada é a sua statusline, se você
-// tem uma (AI_OFFICE_STATUSLINE, com o mesmo JSON); senão, um resumo curto do plano.
+// uso oficial do plano (rate_limits: janela de 5 horas e semana, com a hora de reiniciar); o
+// Antigravity CLI (agy) passa a cota dele (quota: um balde por limite, com a fração que resta, e
+// plan_tier). Isso vai para o escritório, que mostra no painel de consumo. A linha mostrada é a sua
+// statusline, se você tem uma (AI_OFFICE_STATUSLINE, com o mesmo JSON); senão, um resumo curto do plano.
 // Nunca atrapalha a sessão: qualquer erro só deixa a linha vazia.
 
 import { spawnSync } from 'node:child_process';
@@ -19,13 +20,20 @@ process.stdin.on('end', async () => {
   try {
     data = JSON.parse(input || '{}');
   } catch {}
+  const agy = data.product === 'antigravity';
   const limits = data.rate_limits;
-  if (url && limits && typeof limits === 'object') {
+  const quota = agy && data.quota && typeof data.quota === 'object' ? data.quota : undefined;
+  const body = quota
+    ? { agentId, antigravity: { quota, plan_tier: data.plan_tier } }
+    : limits && typeof limits === 'object'
+      ? { agentId, rate_limits: limits }
+      : undefined;
+  if (url && body) {
     try {
       await fetch(`${url}/api/plano`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ agentId, rate_limits: limits }),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(800),
       });
     } catch {}
@@ -36,6 +44,11 @@ process.stdin.on('end', async () => {
     return;
   }
   const pct = (w) => (w && typeof w.used_percentage === 'number' ? `${Math.round(w.used_percentage)}%` : '');
-  const parts = [pct(limits?.five_hour) && `5h ${pct(limits.five_hour)}`, pct(limits?.seven_day) && `semana ${pct(limits.seven_day)}`].filter(Boolean);
+  // No agy, o usado é 1 - a fração que resta (um balde ainda não usado vem com reinício em 1970).
+  const left = (b) =>
+    b && typeof b.remaining_fraction === 'number' && Date.parse(b.reset_time) > 0 ? `${Math.round((1 - b.remaining_fraction) * 100)}%` : '';
+  const parts = agy
+    ? [left(quota?.['gemini-5h']) && `5h ${left(quota['gemini-5h'])}`, left(quota?.['gemini-weekly']) && `semana ${left(quota['gemini-weekly'])}`].filter(Boolean)
+    : [pct(limits?.five_hour) && `5h ${pct(limits.five_hour)}`, pct(limits?.seven_day) && `semana ${pct(limits.seven_day)}`].filter(Boolean);
   process.stdout.write(parts.length ? `plano: ${parts.join(' · ')}` : '');
 });

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { ANTHROPIC_CURRENT_MODELS, DEFAULT_PRICES, WINDOW_MS, costOf, livePlan, parsePlan, formatTokens, formatUsd, parseCodexLimits, parseRecord, planWindows, priceFor, providerSessions, summarize, type UsageRecord } from '../shared/usage.ts';
+import { ANTHROPIC_CURRENT_MODELS, DEFAULT_PRICES, WINDOW_MS, costOf, livePlan, parsePlan, formatTokens, formatUsd, parseAgyQuota, parseCodexLimits, parseRecord, planWindows, priceFor, providerSessions, summarize, type UsageRecord } from '../shared/usage.ts';
 import { codexLimitsLine } from '../server/codex.ts';
 import { claudeRecord, receiveRecords, resetUsage, usageRecords } from '../server/usage.ts';
 import { transcriptLine } from './helpers.ts';
@@ -207,6 +207,48 @@ describe('sessão de cada IA', () => {
     expect(by.codex.window).toMatchObject({ start: now - 3 * H, end: now + 2 * H, official: true, responses: 1, tokens: { input: 50 } });
     expect(by.codex.plan).toMatchObject({ fiveHour: { usedPct: 25 }, sevenDay: { usedPct: 4 }, planType: 'plus' });
     expect(by.antigravity.window).toMatchObject({ official: false, responses: 2, tokens: { input: 50, output: 5 } });
+  });
+
+  // O JSON que o agy 1.5 passa à statusline (os baldes "3p" ainda não usados vêm com reinício em 1970).
+  const agyStatus = (gemini5h: number, weekly: number, thirdParty?: number) => ({
+    product: 'antigravity',
+    plan_tier: 'Google AI Pro',
+    quota: {
+      '3p-5h': thirdParty === undefined ? { remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z', reset_in_seconds: 0 } : { remaining_fraction: thirdParty, reset_time: new Date(now + H).toISOString(), reset_in_seconds: 3600 },
+      '3p-weekly': { remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z', reset_in_seconds: 0 },
+      'gemini-5h': { remaining_fraction: gemini5h, reset_time: new Date(now + 4 * H).toISOString(), reset_in_seconds: 4 * 3600 },
+      'gemini-weekly': { remaining_fraction: weekly, reset_time: new Date(now + 100 * H).toISOString(), reset_in_seconds: 100 * 3600 },
+    },
+  });
+
+  it('lê a cota do Antigravity (fração que resta → % usado) e o plano; balde não usado fica de fora', () => {
+    expect(parseAgyQuota(agyStatus(0.9899333, 0.8778347), now)).toEqual({
+      fiveHour: { usedPct: 1, resetsAt: now + 4 * H },
+      sevenDay: { usedPct: 12.2, resetsAt: now + 100 * H },
+      planType: 'Google AI Pro',
+      updatedAt: now,
+    });
+    expect(parseAgyQuota(agyStatus(0.5, 0.5, 0.25), now)?.extra).toEqual([{ name: 'Outros modelos (5 h)', usedPct: 75, resetsAt: now + H }]);
+    // Sem reset_time válido, usa reset_in_seconds.
+    expect(parseAgyQuota({ quota: { 'gemini-5h': { remaining_fraction: 0.4, reset_in_seconds: 60 } } }, now)?.fiveHour).toEqual({ usedPct: 60, resetsAt: now + 60_000 });
+    expect(parseAgyQuota({ quota: { 'gemini-5h': { remaining_fraction: 2, reset_time: new Date(now + H).toISOString() } } }, now)).toBeUndefined();
+    expect(parseAgyQuota({ product: 'antigravity' }, now)).toBeUndefined();
+    expect(parseAgyQuota(undefined, now)).toBeUndefined();
+  });
+
+  it('com a cota do Antigravity, a sessão dele é a oficial (termina no reinício do gemini-5h)', () => {
+    const recs = [
+      rec({ source: 'antigravity', model: 'gemini-4-neon', ts: now - 2 * H, input: 30 }),
+      // Antes da janela oficial (que começou 1 h atrás): fica de fora.
+      rec({ source: 'antigravity', model: 'gemini-4-neon', ts: now - 90 * 60_000, input: 7000 }),
+    ];
+    const agyPlan = parseAgyQuota(agyStatus(0.7, 0.9, 0.5), now - 60_000);
+    const s = summarize(recs, { from: now - 24 * H, to: now + 1, now, locate: (cwd) => ({ key: cwd, label: cwd }), prices: DEFAULT_PRICES, agyPlan });
+    const agy = s.providers?.find((p) => p.source === 'antigravity');
+    expect(agy?.window).toMatchObject({ start: now - H, end: now + 4 * H, official: true, responses: 0 });
+    expect(agy?.plan).toMatchObject({ fiveHour: { usedPct: 30 }, sevenDay: { usedPct: 10 }, planType: 'Google AI Pro', extra: [{ name: 'Outros modelos (5 h)', usedPct: 50 }] });
+    // Limite extra que já reiniciou sai.
+    expect(livePlan(agyPlan, now + 2 * H)?.extra).toBeUndefined();
   });
 
   it('IA parada há mais de 30 dias e sem limite valendo não aparece; janela fechada fica sem sessão', () => {

@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   agyContextFromLines,
   agyDigest,
+  agySessionSettings,
+  agyUserStatusLine,
   antigravityArgs,
   antigravityLastText,
   antigravitySessionId,
@@ -99,6 +101,19 @@ describe('Antigravity: argumentos, ambiente e plugin', () => {
       '--model',
       'gemini-4-argon-high',
     ]);
+  });
+
+  it('a sessão do escritório leva a statusline dele no --settings (por onde chega a cota do plano)', () => {
+    const dir = fs.mkdtempSync(path.join(process.env.AI_OFFICE_TMP!, 'agy-settings-'));
+    const file = agySessionSettings(dir);
+    expect(antigravityArgs({ sessionId: '' }, false, undefined, [], file)).toEqual(['--settings', file]);
+    const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(settings.statusLine.type).toBe('command');
+    expect(settings.statusLine.command).toContain('office-statusline.mjs');
+    // A sua statusline do agy continua aparecendo (o escritório a roda dentro da dele).
+    expect(agyUserStatusLine(dir)).toBeUndefined();
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: 'echo minha' } }));
+    expect(agyUserStatusLine(dir)).toBe('echo minha');
   });
 
   it('cleanEnv remove marcadores de sessão do Antigravity', () => {

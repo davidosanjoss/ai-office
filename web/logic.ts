@@ -729,15 +729,19 @@ export interface PlanLimitView {
 }
 
 /** O plano como o painel mostra: porcentagens inteiras, a hora de reiniciar e se o número está velho. */
-export function planView(plan: PlanUsage | undefined, now: number): { fiveHour?: PlanLimitView; sevenDay?: PlanLimitView; stale: boolean } | undefined {
-  if (!plan || (!plan.fiveHour && !plan.sevenDay)) return undefined;
+export function planView(
+  plan: PlanUsage | undefined,
+  now: number,
+): { fiveHour?: PlanLimitView; sevenDay?: PlanLimitView; extra?: (PlanLimitView & { name: string })[]; stale: boolean } | undefined {
+  if (!plan || (!plan.fiveHour && !plan.sevenDay && !plan.extra?.length)) return undefined;
   const when = (ts: number) => {
     const d = new Date(ts);
     const hm = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     return d.toDateString() === new Date(now).toDateString() ? hm : `${d.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '')} ${hm}`;
   };
   const view = (w: PlanUsage['fiveHour']) => w && { pct: Math.round(w.usedPct), resets: when(w.resetsAt), high: w.usedPct >= 80 };
-  return { fiveHour: view(plan.fiveHour), sevenDay: view(plan.sevenDay), stale: now - plan.updatedAt > PLAN_STALE_MS };
+  const extra = plan.extra?.map((w) => ({ name: w.name, ...view(w)! }));
+  return { fiveHour: view(plan.fiveHour), sevenDay: view(plan.sevenDay), ...(extra?.length ? { extra } : {}), stale: now - plan.updatedAt > PLAN_STALE_MS };
 }
 
 // ---------- pedidos respondidos pelo escritório ----------
@@ -872,18 +876,18 @@ export function providerCards(providers: ProviderSession[] | undefined, now: num
     const limits = [
       view?.fiveHour && { name: 'Sessão (5 h)', ...view.fiveHour },
       view?.sevenDay && { name: 'Semana', ...view.sevenDay },
+      ...(view?.extra ?? []),
     ].filter((l): l is { name: string; pct: number; resets: string; high: boolean } => !!l);
     const w = p.window;
     const session = w ? `Sessão aberta ${hm(w.start)}–${hm(w.end)}${w.official ? '' : ' (estimada)'}` : 'Sem sessão aberta';
     const stale = view?.stale ? ' Números de mais de 30 min: podem ter mudado fora do escritório.' : '';
-    const note =
-      p.source === 'antigravity'
-        ? 'O Antigravity não informa o limite do plano: a janela é estimada pelas respostas.'
-        : limits.length
-          ? `Número oficial do ${PROVIDER_LABEL[p.source]}${p.plan?.planType ? ` (plano ${p.plan.planType})` : ''}.${stale}`
-          : p.source === 'claude'
-            ? 'Estimativa: o número oficial chega quando uma sessão do escritório responder (planos Pro, Max e Ultra).'
-            : 'Estimativa: o limite oficial chega na próxima resposta do Codex.';
+    const note = limits.length
+      ? `Número oficial do ${p.source === 'antigravity' ? 'Antigravity' : PROVIDER_LABEL[p.source]}${p.plan?.planType ? ` (plano ${p.plan.planType})` : ''}.${stale}`
+      : p.source === 'claude'
+        ? 'Estimativa: o número oficial chega quando uma sessão do escritório responder (planos Pro, Max e Ultra).'
+        : p.source === 'antigravity'
+          ? 'Estimativa: o limite oficial chega quando um agente Antigravity aberto pelo escritório atualizar a statusline.'
+          : 'Estimativa: o limite oficial chega na próxima resposta do Codex.';
     return {
       source: p.source,
       label: PROVIDER_LABEL[p.source],

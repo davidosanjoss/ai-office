@@ -5,9 +5,10 @@ import { CACHE_TTL_5M_MS, type ContextState } from '../shared/context.ts';
 import type { Agent } from '../shared/types.ts';
 import type { UsageRecord } from '../shared/usage.ts';
 import { agyWiring, memoryBridge } from './memory.ts';
-import { ANTIGRAVITY_CONFIG_DIR, ANTIGRAVITY_DIR, officeMcpServer } from './platform.ts';
+import { ANTIGRAVITY_CONFIG_DIR, ANTIGRAVITY_DIR, DATA_DIR, officeMcpServer } from './platform.ts';
 
 const hookScript = fileURLToPath(new URL('../hooks/office-hook.mjs', import.meta.url));
+const statuslineScript = fileURLToPath(new URL('../hooks/office-statusline.mjs', import.meta.url));
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Prompts de sala pendentes para injetar no SessionStart de cada agente Antigravity. */
@@ -92,9 +93,42 @@ function writeJsonAtomic(file: string, value: unknown) {
   fs.renameSync(tmp, file);
 }
 
+/**
+ * Settings da sessão (`agy --settings <arquivo>`, somado ao settings.json, nunca gravado nele): a
+ * statusline do escritório, por onde o agy entrega a cota do plano (gemini-5h, gemini-weekly...).
+ */
+export function agySessionSettings(dataDir = DATA_DIR): string {
+  const command =
+    process.platform === 'win32'
+      ? `"${process.execPath}" "${statuslineScript}"`
+      : [process.execPath, statuslineScript].map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(' ');
+  const file = path.join(dataDir, 'antigravity-settings.json');
+  fs.mkdirSync(dataDir, { recursive: true });
+  writeJsonAtomic(file, { statusLine: { type: 'command', command } });
+  return file;
+}
+
+/** A statusline que você configurou no agy (o escritório põe a dele e roda a sua dentro). */
+export function agyUserStatusLine(agyDir = ANTIGRAVITY_DIR): string | undefined {
+  try {
+    const s = JSON.parse(fs.readFileSync(path.join(agyDir, 'settings.json'), 'utf8'));
+    const cmd = s?.statusLine?.type === 'command' ? s.statusLine.command : undefined;
+    return typeof cmd === 'string' && cmd.trim() ? cmd : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Argumentos do `agy`: retoma a conversa pelo ID, aplica o modelo do projeto e adiciona pastas da sala. */
-export function antigravityArgs(agent: Pick<Agent, 'sessionId'>, resume: boolean, model: string | undefined, addDirs: string[] = []): string[] {
+export function antigravityArgs(
+  agent: Pick<Agent, 'sessionId'>,
+  resume: boolean,
+  model: string | undefined,
+  addDirs: string[] = [],
+  settingsFile?: string,
+): string[] {
   const args: string[] = [];
+  if (settingsFile) args.push('--settings', settingsFile);
   if (resume && agent.sessionId) args.push('--conversation', agent.sessionId);
   if (model) args.push('--model', model);
   for (const dir of addDirs) args.push('--add-dir', dir);

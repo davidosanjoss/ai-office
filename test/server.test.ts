@@ -680,6 +680,33 @@ describe('sala com vários projetos', () => {
     }
   });
 
+  it('cota do Antigravity: a statusline do escritório recebe o JSON do agy e o painel mostra o limite oficial', async () => {
+    const now = Date.now();
+    const status = {
+      product: 'antigravity',
+      plan_tier: 'Google AI Pro',
+      quota: {
+        '3p-5h': { remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z', reset_in_seconds: 0 },
+        'gemini-5h': { remaining_fraction: 0.75, reset_time: new Date(now + 3600_000).toISOString(), reset_in_seconds: 3600 },
+        'gemini-weekly': { remaining_fraction: 0.9, reset_time: new Date(now + 86400_000).toISOString(), reset_in_seconds: 86400 },
+      },
+    };
+    // O mesmo script que o agy roda (o --settings que o escritório passa a ele).
+    const script = path.resolve('hooks/office-statusline.mjs');
+    const out = execFileSync(process.execPath, [script], { input: JSON.stringify(status), env: { ...process.env, AI_OFFICE_URL: BASE, AI_OFFICE_AGENT_ID: 'agy-1' }, encoding: 'utf8' });
+    expect(out).toBe('plano: 5h 25% · semana 10%');
+    const agy = await waitFor(
+      async () => (await api<UsageSummary>('GET', '/api/uso')).data.providers?.find((p) => p.source === 'antigravity' && p.plan),
+      5000,
+      'a cota do Antigravity chegar',
+    );
+    expect(agy.plan).toMatchObject({ fiveHour: { usedPct: 25 }, sevenDay: { usedPct: 10 }, planType: 'Google AI Pro' });
+    expect(agy.plan?.extra).toBeUndefined();
+    expect(agy.window).toMatchObject({ official: true, end: Date.parse(status.quota['gemini-5h'].reset_time) });
+    // A cota do Antigravity não mexe no plano do Claude.
+    expect((await api<UsageSummary>('GET', '/api/uso')).data.plan?.fiveHour?.usedPct).not.toBe(25);
+  });
+
   it('pedidos pelo escritório: permitir sem perguntar de novo, negar com motivo, responder pergunta e devolver ao terminal', async () => {
     const room = await newRoom('pedidos');
     const a = await hire(room);

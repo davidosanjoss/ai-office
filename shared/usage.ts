@@ -187,6 +187,8 @@ export interface PlanLimit {
 export interface PlanUsage {
   fiveHour?: PlanLimit;
   sevenDay?: PlanLimit;
+  /** Outros limites do mesmo plano (no Antigravity, os dos modelos de terceiros: Claude, GPT). */
+  extra?: (PlanLimit & { name: string })[];
   /** Quando chegou (ms): números de mais de 30 min são mostrados como desatualizados. */
   updatedAt: number;
 }
@@ -213,8 +215,9 @@ export function livePlan(plan: PlanUsage | undefined, now: number): PlanUsage | 
   const ok = (w?: PlanLimit) => (w && w.resetsAt > now ? w : undefined);
   const fiveHour = ok(plan.fiveHour);
   const sevenDay = ok(plan.sevenDay);
-  if (!fiveHour && !sevenDay) return undefined;
-  return { ...(fiveHour ? { fiveHour } : {}), ...(sevenDay ? { sevenDay } : {}), updatedAt: plan.updatedAt };
+  const extra = plan.extra?.filter((w) => w.resetsAt > now);
+  if (!fiveHour && !sevenDay && !extra?.length) return undefined;
+  return { ...(fiveHour ? { fiveHour } : {}), ...(sevenDay ? { sevenDay } : {}), ...(extra?.length ? { extra } : {}), updatedAt: plan.updatedAt };
 }
 
 /**
@@ -240,6 +243,42 @@ export function parseCodexLimits(raw: unknown, now: number): (PlanUsage & { plan
   return out;
 }
 
+/**
+ * A cota que o Antigravity CLI (agy) passa à statusline: `quota` com um balde por limite
+ * ("gemini-5h", "gemini-weekly", e "3p-5h", "3p-weekly" para os modelos de terceiros), cada um com
+ * `remaining_fraction` (0 a 1) e `reset_time` (ISO), e `plan_tier` ("Google AI Pro"). Um balde
+ * ainda não usado vem com reset_time em 1970: fica de fora.
+ */
+export function parseAgyQuota(raw: unknown, now: number): (PlanUsage & { planType?: string }) | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, any>;
+  const q = r.quota;
+  if (!q || typeof q !== 'object') return undefined;
+  const limit = (b: any): PlanLimit | undefined => {
+    const left = Number(b?.remaining_fraction);
+    let resets = typeof b?.reset_time === 'string' ? Date.parse(b.reset_time) : NaN;
+    if (!(resets > 0)) {
+      const secs = Number(b?.reset_in_seconds);
+      resets = Number.isFinite(secs) && secs > 0 ? now + secs * 1000 : NaN;
+    }
+    if (!Number.isFinite(left) || left < 0 || left > 1 || !(resets > 0)) return undefined;
+    return { usedPct: Math.round((1 - left) * 1000) / 10, resetsAt: resets };
+  };
+  const out: PlanUsage & { planType?: string } = { updatedAt: now };
+  const fiveHour = limit(q['gemini-5h']);
+  const sevenDay = limit(q['gemini-weekly']);
+  if (fiveHour) out.fiveHour = fiveHour;
+  if (sevenDay) out.sevenDay = sevenDay;
+  const extra = [
+    ['Outros modelos (5 h)', limit(q['3p-5h'])],
+    ['Outros modelos (semana)', limit(q['3p-weekly'])],
+  ].flatMap(([name, l]) => (l ? [{ name: name as string, ...(l as PlanLimit) }] : []));
+  if (extra.length) out.extra = extra;
+  if (!fiveHour && !sevenDay && !extra.length) return undefined;
+  if (typeof r.plan_tier === 'string' && r.plan_tier.trim()) out.planType = r.plan_tier.trim().slice(0, 60);
+  return out;
+}
+
 // ---------- sessão de cada IA ----------
 
 export const PROVIDERS = ['claude', 'codex', 'antigravity'] as const;
@@ -249,7 +288,7 @@ export const PROVIDER_LABEL: Record<Provider, string> = { claude: 'Claude Code',
 /** A sessão de uso atual de uma IA: os limites oficiais (quando o CLI informa) e o gasto na janela. */
 export interface ProviderSession {
   source: Provider;
-  /** Limites oficiais ainda valendo: Claude pela statusline, Codex pelo rollout. O Antigravity não informa. */
+  /** Limites oficiais ainda valendo: Claude e Antigravity pela statusline, Codex pelo rollout. */
   plan?: PlanUsage & { planType?: string };
   /** A janela de 5 h aberta: a oficial (pelo reinício informado) ou a estimada pelas respostas. */
   window?: { start: number; end: number; official: boolean; tokens: Tokens; cost: number; responses: number };
@@ -381,6 +420,8 @@ export function summarize(
     plan?: PlanUsage;
     /** Limites do Codex, lidos do rollout. */
     codexPlan?: PlanUsage & { planType?: string };
+    /** Limites do Antigravity, que a statusline das sessões dele entrega. */
+    agyPlan?: PlanUsage & { planType?: string };
   },
 ): UsageSummary {
   const { from, to, now, locate, prices } = opts;
@@ -419,7 +460,7 @@ export function summarize(
     byModel: [...models.values()].sort((a, b) => totalTokens(b.tokens) - totalTokens(a.tokens)),
     places: rowsFor(recs, locate, prices),
     daily: [...daily].sort(([a], [b]) => a.localeCompare(b)).map(([day, bySource]) => ({ day, bySource })),
-    providers: providerSessions(all, { now, prices, plans: { claude: opts.plan, codex: opts.codexPlan } }),
+    providers: providerSessions(all, { now, prices, plans: { claude: opts.plan, codex: opts.codexPlan, antigravity: opts.agyPlan } }),
   };
 
   // A janela do plano só faz sentido para o Claude (é o plano dele que tem o limite de 5 horas).
