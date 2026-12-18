@@ -1215,7 +1215,7 @@ describe.skipIf(!chrome)('interface (navegador headless)', () => {
     await page.waitForSelector('#usage-view[hidden]');
   });
 
-  it('multi-telas: até 4 terminais de projetos diferentes, 📌 fixa, o projeto novo troca a tela sem pin mais antiga', async () => {
+  it('multi-telas: uma tela por sala, até 4, 📌 fixa, a sala nova troca a tela sem pin mais antiga', async () => {
     const made: Agent[] = [];
     for (const n of [1, 2, 3, 4, 5]) {
       const { data: room } = await api('POST', '/api/rooms', { path: makeRepo(`e2e-multi-${n}`), name: `Multi ${n}` });
@@ -1233,8 +1233,8 @@ describe.skipIf(!chrome)('interface (navegador headless)', () => {
       page.$$eval('#terminals.grid > .term:not([hidden])', (els) =>
         els.sort((x, y) => Number((x as HTMLElement).style.order) - Number((y as HTMLElement).style.order)).map((e) => (e as HTMLElement).dataset.id),
       );
-    const open = async (a: Agent, expected: (string | undefined)[]) => {
-      await clickNow(`#dir-tree .dir-agent[data-agent="${a.id}"]`);
+    const open = async (a: Agent, expected: (string | undefined)[], via = `#dir-tree .dir-agent[data-agent="${a.id}"]`) => {
+      await clickNow(via);
       await waitFor(async () => JSON.stringify(await panes()) === JSON.stringify(expected), 5000, `telas ${expected.join(',')} (estão ${(await panes()).join(',')})`);
     };
     // Começa com o terminal que estava selecionado; fecha para partir do zero.
@@ -1246,10 +1246,16 @@ describe.skipIf(!chrome)('interface (navegador headless)', () => {
     // Com 3, a de baixo ocupa a largura toda.
     expect(await page.$eval(`#terminals .term[data-id="${a3.id}"]`, (el) => el.classList.contains('wide'))).toBe(true);
     await open(a4, [a1.id, a2.id, a3.id, a4.id]);
+    // Agentes e terminais da mesma sala dividem a tela dela: trocar entre eles não abre outra.
+    // (Pelas abas da sala, que é por onde se abre um terminal.)
+    const sh = (await api<Agent>('POST', '/api/shells', { roomId: a4.roomId })).data;
+    await page.waitForSelector(`#tabs .tab[data-id="${sh.id}"]`);
+    await open(sh, [a1.id, a2.id, a3.id, sh.id], `#tabs .tab[data-id="${sh.id}"]`);
+    await open(a4, [a1.id, a2.id, a3.id, a4.id], `#tabs .tab[data-id="${a4.id}"]`);
     expect(await page.$eval(`#terminals .term[data-id="${a1.id}"] .term-head`, (el) => el.textContent)).toContain('Tela1');
     await clickNow(`#terminals .term[data-id="${a1.id}"] .term-head .pin`);
     await page.waitForSelector(`#terminals .term[data-id="${a1.id}"] .term-head .pin.on`);
-    // Mesmo projeto da tela com pin: não troca ela; entra no lugar da sem pin mais antiga (a 2).
+    // Mesma sala da tela com pin: não troca ela; entra no lugar da sem pin mais antiga (a 2).
     await open(b1, [a1.id, b1.id, a3.id, a4.id]);
     await open(a5, [a1.id, b1.id, a5.id, a4.id]);
     // Clicar numa tela seleciona o agente dela.
