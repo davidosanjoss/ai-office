@@ -18,8 +18,9 @@
       <div id="counters" class="counters"></div>
       <button id="btn-usage" class="btn ghost" title="Consumo de tokens por sala e projeto">📊<span class="lbl"> Consumo</span></button>
       <button id="btn-memory" class="memory off" title="Memória dos agentes (ai-memory)">Memória</button>
+      <button id="btn-obsidian" class="memory off" title="Obsidian: espelho da memória num vault, e as suas notas de volta para o ai-memory">Obsidian</button>
       <div class="spacer"></div>
-      <button id="btn-grid" class="btn ghost" aria-pressed="false" title="Multi-telas: até 4 terminais de projetos diferentes lado a lado, sem o escritório no fundo. Clique num agente na lista para abrir; 📌 fixa a tela.">▦<span class="lbl"> Multi-telas</span></button>
+      <button id="btn-grid" class="btn ghost" aria-pressed="false" title="Multi-telas: até 4 salas lado a lado, uma tela para cada, sem o escritório no fundo. Clique num agente na lista para abrir; 📌 fixa a tela.">▦<span class="lbl"> Multi-telas</span></button>
       <label class="toggle" title="Quando um agente termina ou pede aprovação, abre o terminal dele assim que você parar de digitar">
         <input type="checkbox" id="opt-autofocus" checked /><span class="lbl"> Abrir quem terminar</span>
       </label>
@@ -480,6 +481,31 @@
         <menu>
           <button type="button" id="mem-install" class="btn">Instalar</button>
           <button type="button" id="mem-uninstall" class="btn ghost">Desinstalar</button>
+          <button value="cancel" class="btn ghost">Fechar</button>
+        </menu>
+      </form>
+    </dialog>
+
+    <dialog id="dlg-obsidian">
+      <form method="dialog">
+        <h2>Obsidian</h2>
+        <p class="muted">
+          Liga a memória dos agentes (ai-memory) a um vault do <a href="https://obsidian.md" target="_blank" rel="noopener">Obsidian</a>, para ver as decisões,
+          análises e sessões de todos os projetos interligadas no grafo. Sincroniza a cada minuto, só nesta máquina.
+        </p>
+        <label class="obs-toggle"><input type="checkbox" id="obs-enabled" /> Sincronizar</label>
+        <label>Pasta do vault
+          <span class="obs-row"><input id="obs-vault" autocomplete="off" placeholder="/home/voce/Obsidian/Memoria" /><button type="button" id="obs-pick" class="btn small ghost">Escolher…</button></span>
+        </label>
+        <ul class="obs-help">
+          <li><code>ai-memory/</code>: o espelho da memória (gerado: não edite). Comece pela nota <b>Início</b>; cada projeto tem a sua, e a <b>Linha do tempo</b> liga os projetos pelos dias.</li>
+          <li><code>Minhas notas/</code>: o que você escrever aqui vai para o ai-memory e os agentes passam a encontrar. Numa subpasta com o nome de um projeto (o mesmo do espelho), vai para ele; fora delas, para o projeto <code>obsidian</code>. Apagar a nota tira do ai-memory.</li>
+        </ul>
+        <p id="obs-state" class="muted"></p>
+        <p class="error" hidden></p>
+        <menu>
+          <button type="button" id="obs-save" class="btn">Salvar</button>
+          <button type="button" id="obs-sync" class="btn ghost">Sincronizar agora</button>
           <button value="cancel" class="btn ghost">Fechar</button>
         </menu>
       </form>

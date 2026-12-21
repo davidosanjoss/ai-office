@@ -453,6 +453,30 @@ describe.skipIf(!chrome)('interface (navegador headless)', () => {
     }
   });
 
+  it('Obsidian: escolhe a pasta, liga e o espelho aparece no vault', async () => {
+    const vault = path.join(process.env.AI_OFFICE_TMP!, 'e2e-vault');
+    await page.goto(BASE);
+    await page.waitForSelector('#office canvas');
+    await clickNow('#btn-obsidian');
+    await page.waitForSelector('#dlg-obsidian[open]');
+    expect(await page.$eval('#btn-obsidian', (e) => e.className)).toContain('off');
+    expect(await page.$eval('#obs-state', (e) => e.textContent)).toContain('Escolha a pasta');
+    // Ligar sem pasta: o erro aparece no diálogo.
+    await page.click('#obs-enabled');
+    await page.click('#obs-save');
+    await page.waitForFunction(() => !(document.querySelector('#dlg-obsidian .error') as HTMLElement).hidden);
+    await page.type('#obs-vault', vault);
+    await page.click('#obs-save');
+    await page.waitForFunction(() => document.querySelector('#btn-obsidian')?.className.includes('on'), { timeout: 10000 });
+    await page.waitForFunction(() => document.querySelector('#obs-state')?.textContent?.startsWith('Sincronizado'));
+    expect(fs.existsSync(path.join(vault, 'ai-memory', 'Início.md'))).toBe(true);
+    expect(fs.existsSync(path.join(vault, 'Minhas notas'))).toBe(true);
+    await page.click('#obs-enabled');
+    await page.click('#obs-save');
+    await page.waitForFunction(() => document.querySelector('#btn-obsidian')?.className.includes('off'));
+    await page.click('#dlg-obsidian button[value=cancel]');
+  });
+
   it('isométrico: clicar na mesa de um agente no mapa abre o terminal dele', async () => {
     const room = [...store.rooms.values()].find((r) => r.path.includes('e2e-repo'))!;
     // Um colega novo, que ninguém abriu ainda.

@@ -148,6 +148,30 @@ button {
 #dlg-memory {
   max-width: 620px;
 }
+#dlg-obsidian {
+  max-width: 620px;
+}
+.obs-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-direction: row;
+}
+.obs-row {
+  display: flex;
+  gap: 6px;
+}
+.obs-row input {
+  flex: 1;
+}
+.obs-help {
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.obs-help li {
+  margin: 4px 0;
+}
 .mem-checks {
   list-style: none;
   padding: 0;
@@ -2102,6 +2126,8 @@ body.dir-hidden #directory {
   .brand { font-size: 13px; }
   .counters { display: none; }
   #btn-memory { font-size: 9px; padding: 3px 6px; max-width: 64px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* O vault se configura no computador: no celular o botão não cabe na barra. */
+  #btn-obsidian { display: none; }
   #office { height: 34vh; }
   .placeholder { padding: 0 16px; text-align: center; }
   /* Elevador recolhido: só o andar atual; tocar nele abre os outros. */

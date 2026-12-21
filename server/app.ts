@@ -7,6 +7,7 @@ import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import Fastify from 'fastify';
 import type { ClientMsg, MemoryStatus, ServerMsg } from '../shared/types.ts';
+import type { ObsidianStatus } from '../shared/obsidian.ts';
 import {
   createAgent,
   createShell,
@@ -31,6 +32,7 @@ import { DEFAULT_CONTEXT_POLICY, validPolicy } from '../shared/context.ts';
 import { IncidentError, addParticipants, closeIncident, incidentAt, leaveIncidents, openIncident, openWarShell, sendMessage, shareMessage } from './incidents.ts';
 import { MemoryError, memoryEvents, memoryStatus, openDataDir, startInstall, startUninstall } from './memory.ts';
 import { pickFolder } from './picker.ts';
+import { ObsidianError, obsidianEvents, obsidianStatus, setObsidian, syncObsidian } from './obsidian.ts';
 import { parseModels } from '../shared/models.ts';
 import { ANTHROPIC_CURRENT_MODELS, GOOGLE_STANDARD_PRICES, OPENAI_STANDARD_PRICES, type Place, type Price, type UsageRecord, costOf, dayKey, priceFor, summarize, tokensOf } from '../shared/usage.ts';
 import { codexPlanUsage, customPrices, prices, receiveRecords, setPrice, usageRecords } from './usage.ts';
@@ -80,9 +82,11 @@ export async function buildApp(opts: { port?: number } = {}) {
     const send = (msg: ServerMsg) => socket.readyState === socket.OPEN && socket.send(JSON.stringify(msg));
     const onMsg = (msg: ServerMsg) => send(msg);
     const onMemory = (memory: MemoryStatus) => send({ t: 'memory', memory });
+    const onObsidian = (obsidian: ObsidianStatus) => send({ t: 'obsidian', obsidian });
     const onRequests = (requests: ReturnType<typeof pendingRequests>) => send({ t: 'requests', requests });
     store.on('msg', onMsg);
     memoryEvents.on('status', onMemory);
+    obsidianEvents.on('status', onObsidian);
     requestEvents.on('change', onRequests);
     setViewers(++viewers);
     send({ t: 'state', state: store.snapshot() });
@@ -115,6 +119,7 @@ export async function buildApp(opts: { port?: number } = {}) {
     socket.on('close', () => {
       store.off('msg', onMsg);
       memoryEvents.off('status', onMemory);
+      obsidianEvents.off('status', onObsidian);
       requestEvents.off('change', onRequests);
       setViewers(--viewers);
     });
@@ -586,6 +591,20 @@ export async function buildApp(opts: { port?: number } = {}) {
   app.post('/api/memory/install', memoryRoute(() => startInstall()));
   app.post('/api/memory/uninstall', memoryRoute(() => startUninstall()));
   app.post('/api/memory/open', memoryRoute(() => (openDataDir(), { ok: true })));
+
+  // ---------- Obsidian (espelho da memória num vault, e as suas notas de volta) ----------
+
+  app.get('/api/obsidian', async () => obsidianStatus());
+  app.put<{ Body: { enabled?: unknown; vault?: unknown } }>('/api/obsidian', async (req, reply) => {
+    try {
+      return setObsidian(req.body ?? {});
+    } catch (err) {
+      if (err instanceof ObsidianError) return reply.code(400).send({ error: err.message });
+      throw err;
+    }
+  });
+  /** Sincroniza agora e responde quando acabar. */
+  app.post('/api/obsidian/sync', async () => syncObsidian());
 
   // ---------- worktree de um agente: PR, merge na sala e encerrar ----------
 
