@@ -1,4 +1,5 @@
 import type { ActivityEvent, Agent, ClientMsg, Project, DiffScope, FileChange, FileDiff, Floor, GitInfo, Incident, MemoryStatus, OfficeState, Room, ServerMsg, WorktreeStatus } from '../shared/types.ts';
+import type { ObsidianStatus } from '../shared/obsidian.ts';
 import { type MentionSuggestion, type Participant, applyMention, mentionQuery, mentionSuggestions } from '../shared/incident.ts';
 import { windowsSteps } from '../shared/memory.ts';
 import { type PendingRequest, alwaysLabel, requestSummary } from '../shared/permissions.ts';
@@ -88,6 +89,10 @@ function handle(msg: ServerMsg) {
       if (gridOn) applyGridMode();
       renderAll();
       refreshGit();
+      break;
+    case 'obsidian':
+      takeObsidian(msg.obsidian);
+      renderObsidian();
       break;
     case 'memory':
       memory = msg.memory;
@@ -1343,6 +1348,76 @@ $('#mem-open').addEventListener('click', () => memoryAction(() => api('POST', '/
 $('#mem-copy').addEventListener('click', () => navigator.clipboard?.writeText($('#mem-steps-text').textContent ?? ''));
 refreshMemory();
 setInterval(() => !document.hidden && refreshMemory(), 60_000);
+
+// ---------- Obsidian (espelho da memória num vault) ----------
+
+let obsidian: ObsidianStatus | undefined;
+/** Fica com o estado mais novo: a resposta de um pedido pode chegar depois do WebSocket. */
+function takeObsidian(st: ObsidianStatus) {
+  obsidian = logic.newerObsidian(obsidian, st);
+}
+
+async function refreshObsidian() {
+  try {
+    takeObsidian((await api('GET', '/api/obsidian')) as ObsidianStatus);
+    renderObsidian();
+  } catch {}
+}
+
+function renderObsidian(fill = false) {
+  const view = logic.obsidianView(obsidian);
+  const btn = $('#btn-obsidian');
+  btn.textContent = view.label;
+  btn.className = `memory ${view.tone}`;
+  const dlg = $<HTMLDialogElement>('#dlg-obsidian');
+  if (!obsidian || !dlg.open) return;
+  // Os campos só são preenchidos ao abrir: o WebSocket não apaga o que você está digitando.
+  if (fill) {
+    $<HTMLInputElement>('#obs-enabled').checked = obsidian.enabled;
+    $<HTMLInputElement>('#obs-vault').value = obsidian.vault;
+  }
+  $('#obs-state').textContent = view.state;
+  $<HTMLButtonElement>('#obs-sync').disabled = !obsidian.enabled || obsidian.syncing;
+}
+
+async function obsidianAction(fn: () => Promise<unknown>) {
+  const error = $('#dlg-obsidian .error');
+  error.hidden = true;
+  try {
+    await fn();
+  } catch (err) {
+    error.textContent = (err as Error).message;
+    error.hidden = false;
+  }
+}
+
+$('#btn-obsidian').addEventListener('click', async () => {
+  $<HTMLDialogElement>('#dlg-obsidian').showModal();
+  $('#dlg-obsidian .error').hidden = true;
+  await refreshObsidian();
+  renderObsidian(true);
+});
+$('#obs-pick').addEventListener('click', () =>
+  obsidianAction(async () => {
+    const input = $<HTMLInputElement>('#obs-vault');
+    const { path } = (await api('POST', '/api/pick-folder', { start: input.value || undefined })) as { path: string | null };
+    if (path) input.value = path;
+  }),
+);
+$('#obs-save').addEventListener('click', () =>
+  obsidianAction(async () => {
+    takeObsidian((await api('PUT', '/api/obsidian', { vault: $<HTMLInputElement>('#obs-vault').value, enabled: $<HTMLInputElement>('#obs-enabled').checked })) as ObsidianStatus);
+    renderObsidian();
+  }),
+);
+$('#obs-sync').addEventListener('click', () =>
+  obsidianAction(async () => {
+    takeObsidian((await api('POST', '/api/obsidian/sync')) as ObsidianStatus);
+    renderObsidian();
+  }),
+);
+refreshObsidian();
+setInterval(() => !document.hidden && $<HTMLDialogElement>('#dlg-obsidian').open && renderObsidian(), 30_000);
 
 // ---------- contadores e lista do escritório ----------
 

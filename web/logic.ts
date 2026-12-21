@@ -2,6 +2,7 @@
 
 import type { ActivityEvent, Agent, FileChange, Floor, Incident, IncidentMessage, MemoryStatus, Project, Room, WorktreeStatus } from '../shared/types.ts';
 import { canDeleteBranch } from '../shared/worktree.ts';
+import type { ObsidianStatus } from '../shared/obsidian.ts';
 import type { PendingRequest, Question } from '../shared/permissions.ts';
 import { elapsed, shellStage } from '../shared/live.ts';
 import { modelsForAgent, modelsLabel } from '../shared/models.ts';
@@ -337,6 +338,29 @@ export function deleteBranchOption(st: WorktreeStatus): { allowed: boolean; hint
 }
 
 /** Como o indicador da memória (ai-memory) aparece no topo e o que o diálogo oferece. */
+/** O estado do Obsidian que fica: o mais novo (a resposta de um pedido pode chegar depois do WebSocket). */
+export function newerObsidian(cur: ObsidianStatus | undefined, next: ObsidianStatus): ObsidianStatus {
+  return !cur || next.rev >= cur.rev ? next : cur;
+}
+
+/** Botão do Obsidian no topo e a linha de estado do diálogo. */
+export function obsidianView(st: ObsidianStatus | undefined, now = Date.now()): { label: string; tone: 'on' | 'off' | 'warn' | 'busy'; state: string } {
+  if (!st || !st.enabled) return { label: 'Obsidian', tone: 'off', state: st?.vault ? 'Desligado.' : 'Escolha a pasta do vault e ligue a sincronização.' };
+  if (st.syncing) return { label: 'Obsidian…', tone: 'busy', state: 'Sincronizando…' };
+  const ago = st.lastSync ? relativeAgo(now - st.lastSync) : undefined;
+  const counts = st.mirrored !== undefined ? ` ${st.mirrored} ${st.mirrored === 1 ? 'nota' : 'notas'} no espelho, ${st.notes ?? 0} ${st.notes === 1 ? 'nota sua' : 'notas suas'} no ai-memory.` : '';
+  if (st.error) return { label: 'Obsidian', tone: 'warn', state: `${st.error}${ago ? ` (${ago})` : ''}.${counts}` };
+  return { label: 'Obsidian', tone: 'on', state: ago ? `Sincronizado ${ago}.${counts}` : 'Ligado: a primeira sincronização começa já.' };
+}
+
+function relativeAgo(ms: number): string {
+  const min = Math.floor(ms / 60_000);
+  if (min < 1) return 'agora há pouco';
+  if (min < 60) return `há ${min} min`;
+  const h = Math.floor(min / 60);
+  return h < 24 ? `há ${h} h` : `há ${Math.floor(h / 24)} d`;
+}
+
 export function memoryView(st: MemoryStatus | undefined): {
   label: string;
   tone: 'on' | 'off' | 'warn' | 'busy';

@@ -378,6 +378,7 @@ export type ServerMsg =
   | { t: 'incident'; incident: Incident }
   | { t: 'incidentRemoved'; id: string }
   | { t: 'memory'; memory: MemoryStatus }
+  | { t: 'obsidian'; obsidian: import('./obsidian.ts').ObsidianStatus }
   | { t: 'activity'; event: ActivityEvent }
   | { t: 'out'; id: string; data: string }
   | { t: 'replay'; id: string; data: string }

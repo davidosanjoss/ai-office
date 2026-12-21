@@ -18,6 +18,7 @@ Um escritório em pixel art para gerenciar várias sessões do Claude Code ao me
 - Barra lateral com **git** (branch, arquivos modificados, commits) e o **feed de atividade**.
 - Opção de colocar cada agente num **git worktree** com branch própria, para vários agentes mexerem no mesmo repo sem conflito. Quando ele termina, o painel de git **abre o PR** (push + `gh pr create`, com título e descrição sugeridos pelos commits), **traz o trabalho para a branch da sala** (merge local, que avisa antes se daria conflito) e **encerra o worktree** (a branch só pode ser apagada se o trabalho já estiver na sala ou no GitHub).
 - **Memória dos agentes** com o [ai-memory](https://github.com/akitaonrails/ai-memory) (opcional): o indicador no topo mostra se ela está ligada e instala com um clique (veja [Memória dos agentes](#memória-dos-agentes-ai-memory)).
+- **Obsidian** (botão no topo): espelha a memória de todos os projetos num vault do Obsidian, interligada no grafo, e manda para o ai-memory o que você escrever lá (veja [Obsidian](#obsidian)).
 
 Tudo roda localmente: o servidor escuta só em `127.0.0.1`.
 
@@ -95,6 +96,15 @@ Os dados ficam na pasta padrão do ai-memory, **fora deste repositório**: `~/.l
 No **Windows**, o escritório mostra se a memória está ligada e, em vez de instalar sozinho, mostra os comandos do PowerShell (com o Docker Desktop) para colar.
 
 Se você usar o comando `ai-memory` direto no terminal (`ai-memory status`, `ai-memory search`…), defina `AI_MEMORY_DATA_DIR` com a pasta dos dados: sem ela, o wrapper do Docker procura um volume que não é o nosso. Para religar hooks e MCP, use o **Instalar** do escritório (ou `npm run memoria:up`), que já passa isso.
+
+### Obsidian
+
+Clique em **Obsidian** no topo, escolha a pasta do vault, marque **Sincronizar** e salve. A cada minuto, e ao subir o escritório, a sincronização faz duas coisas:
+
+- **`ai-memory/`** recebe o espelho da memória de todos os projetos: uma nota por página (decisões, armadilhas, procedimentos, sessões…), com tags, tipo e data no frontmatter; uma nota-índice por projeto; a **Linha do tempo**, com uma nota por dia ligando os projetos; e a nota **Início**, que liga tudo. É gerado: o escritório refaz essa pasta e só mexe nas notas marcadas com `gerado: ai-office` (uma nota sua ali dentro fica intacta).
+- **`Minhas notas/`** é sua. Cada nota que você cria ou edita vai para o ai-memory, e os agentes passam a encontrá-la. Uma nota numa subpasta com o nome de um projeto (o mesmo nome da pasta dele no espelho) vai para esse projeto, em `obsidian/…`; as outras vão para o projeto `obsidian`. Apagar a nota tira a página do ai-memory.
+
+O espelho é lido da pasta de dados do ai-memory, e as notas são gravadas pela API dele em `127.0.0.1`, com o token local: nada sai da máquina. Com o ai-memory fora do ar, o espelho continua e as notas vão na próxima rodada. As configurações ficam em `~/.ai-office/obsidian.json`.
 
 ### Responder pedidos pelo escritório
 
