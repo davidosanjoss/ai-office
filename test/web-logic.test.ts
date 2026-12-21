@@ -640,42 +640,50 @@ describe('contexto grande: aviso na volta do agente', () => {
 });
 
 describe('multi-telas', () => {
-  const s = (agentId: string, project: string, usedAt: number, pinned = false): logic.GridSlot => ({ agentId, project, usedAt, pinned });
+  const s = (agentId: string, room: string, usedAt: number, pinned = false): logic.GridSlot => ({ agentId, room, usedAt, pinned });
 
-  it('abre até 4 telas, uma por projeto', () => {
+  it('abre até 4 telas, uma por sala', () => {
     let slots: logic.GridSlot[] = [];
-    for (const [i, p] of ['a', 'b', 'c', 'd'].entries()) slots = logic.gridOpen(slots, `ag-${p}`, `r:${p}`, i).slots;
+    for (const [i, p] of ['a', 'b', 'c', 'd'].entries()) slots = logic.gridOpen(slots, `ag-${p}`, p, i).slots;
     expect(slots.map((x) => x.agentId)).toEqual(['ag-a', 'ag-b', 'ag-c', 'ag-d']);
   });
 
-  it('agente já aberto só marca o uso; outro agente do mesmo projeto troca o da tela, no mesmo lugar', () => {
-    const slots = [s('a1', 'r:a', 1), s('b1', 'r:b', 2)];
-    expect(logic.gridOpen(slots, 'b1', 'r:b', 9).slots).toEqual([s('a1', 'r:a', 1), s('b1', 'r:b', 9)]);
-    expect(logic.gridOpen(slots, 'a2', 'r:a', 9)).toEqual({ slots: [s('a2', 'r:a', 9), s('b1', 'r:b', 2)], replaced: 'a1' });
+  it('agente já aberto só marca o uso; outro agente da mesma sala troca o da tela, no mesmo lugar', () => {
+    const slots = [s('a1', 'a', 1), s('b1', 'b', 2)];
+    expect(logic.gridOpen(slots, 'b1', 'b', 9).slots).toEqual([s('a1', 'a', 1), s('b1', 'b', 9)]);
+    expect(logic.gridOpen(slots, 'a2', 'a', 9)).toEqual({ slots: [s('a2', 'a', 9), s('b1', 'b', 2)], replaced: 'a1' });
+  });
+
+  it('agentes e terminais da mesma sala, de projetos diferentes, ocupam uma tela só', () => {
+    // Pedido: trocar entre os 3 agentes e 2 terminais de uma sala não abre telas novas.
+    let slots: logic.GridSlot[] = [s('outra', 'b', 1)];
+    for (const [i, id] of ['ag1', 'ag2', 'ag3', 'sh1', 'sh2'].entries()) slots = logic.gridOpen(slots, id, 'a', 10 + i).slots;
+    expect(slots).toEqual([s('outra', 'b', 1), s('sh2', 'a', 14)]);
   });
 
   it('com as 4 ocupadas, o projeto novo entra no lugar da tela sem pin usada há mais tempo', () => {
-    const slots = [s('a', 'r:a', 1, true), s('b', 'r:b', 5), s('c', 'r:c', 3), s('d', 'r:d', 4)];
-    const out = logic.gridOpen(slots, 'e', 'r:e', 10);
+    const slots = [s('a', 'a', 1, true), s('b', 'b', 5), s('c', 'c', 3), s('d', 'd', 4)];
+    const out = logic.gridOpen(slots, 'e', 'e', 10);
     expect(out.replaced).toBe('c');
     expect(out.slots.map((x) => x.agentId)).toEqual(['a', 'b', 'e', 'd']);
   });
 
-  it('tela com pin não é trocada nem pelo mesmo projeto; todas com pin: nada muda', () => {
-    const pinned = [s('a1', 'r:a', 1, true)];
-    expect(logic.gridOpen(pinned, 'a2', 'r:a', 2).slots.map((x) => x.agentId)).toEqual(['a1', 'a2']);
-    const full = ['a', 'b', 'c', 'd'].map((p, i) => s(p, `r:${p}`, i, true));
-    expect(logic.gridOpen(full, 'e', 'r:e', 9)).toEqual({ slots: full, full: true });
+  it('tela com pin não é trocada nem pela mesma sala; todas com pin: nada muda', () => {
+    const pinned = [s('a1', 'a', 1, true)];
+    expect(logic.gridOpen(pinned, 'a2', 'a', 2).slots.map((x) => x.agentId)).toEqual(['a1', 'a2']);
+    const full = ['a', 'b', 'c', 'd'].map((p, i) => s(p, p, i, true));
+    expect(logic.gridOpen(full, 'e', 'e', 9)).toEqual({ slots: full, full: true });
   });
 
   it('pin, fechar, quem saiu do escritório e o que vem do navegador', () => {
-    const slots = [s('a', 'r:a', 1), s('b', 'r:b', 2)];
+    const slots = [s('a', 'a', 1), s('b', 'b', 2)];
     expect(logic.gridTogglePin(slots, 'a')[0].pinned).toBe(true);
-    expect(logic.gridClose(slots, 'a')).toEqual([s('b', 'r:b', 2)]);
-    expect(logic.gridPrune(slots, [{ id: 'b' }])).toEqual([s('b', 'r:b', 2)]);
+    expect(logic.gridClose(slots, 'a')).toEqual([s('b', 'b', 2)]);
+    expect(logic.gridPrune(slots, [{ id: 'b' }])).toEqual([s('b', 'b', 2)]);
     expect(logic.gridPrune(slots, [{ id: 'a' }, { id: 'b' }])).toBe(slots);
-    expect(logic.gridProject({ roomId: 'r', projectId: undefined })).toBe('r:');
-    expect(logic.gridParse('[{"agentId":"a","project":"r:","pinned":1,"usedAt":"3"},{"x":1}]')).toEqual([s('a', 'r:', 3, true)]);
+    expect(logic.gridParse('[{"agentId":"a","room":"r","pinned":1,"usedAt":"3"},{"x":1}]')).toEqual([s('a', 'r', 3, true)]);
+    // A grade guardada antes (`sala:projeto`) volta pela sala.
+    expect(logic.gridParse('[{"agentId":"a","project":"r:p1","usedAt":2}]')).toEqual([s('a', 'r', 2)]);
     expect(logic.gridParse('lixo')).toEqual([]);
   });
 });

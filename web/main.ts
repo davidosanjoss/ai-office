@@ -264,11 +264,11 @@ function selectRoom(roomId: string) {
 
 function selectAgent(id?: string) {
   const target = state.agents.find((a) => a.id === id);
-  // Multi-telas: o agente ganha uma tela (ou troca a do projeto dele, ou a sem pin mais antiga).
+  // Multi-telas: o agente ganha uma tela (ou troca a da sala dele, ou a sem pin mais antiga).
   if (gridOn && target) {
-    const placed = logic.gridOpen(grid, target.id, logic.gridProject(target), Date.now());
+    const placed = logic.gridOpen(grid, target.id, target.roomId, Date.now());
     if (placed.full) {
-      toast('As 4 telas estão com 📌: tire o pin de uma para abrir outro projeto', 'idle', () => {});
+      toast('As 4 telas estão com 📌: tire o pin de uma para abrir outra sala', 'idle', () => {});
       return;
     }
     setGrid(placed.slots);
@@ -2394,7 +2394,7 @@ function renderGridHeads() {
     const room = state.rooms.find((r) => r.id === a.roomId);
     const project = logic.agentProject(room, a)?.name ?? room?.name ?? '';
     const icon = a.kind === 'shell' ? '<span class="prompt-icon">&gt;_</span>' : `<span class="dot" style="background:${STATUS_COLOR[a.status]}"></span>`;
-    head.innerHTML = `${icon}<span class="name"></span><button class="pin" title="Fixar esta tela: ela não é trocada quando você abre outro projeto">📌</button><button class="close" title="Fechar esta tela (o agente continua trabalhando)">×</button>`;
+    head.innerHTML = `${icon}<span class="name"></span><button class="pin" title="Fixar esta tela: ela não é trocada quando você abre outra sala">📌</button><button class="close" title="Fechar esta tela (o agente continua trabalhando)">×</button>`;
     const name = head.querySelector<HTMLElement>('.name')!;
     name.textContent = project && project !== a.name ? `${a.name} · ${project}` : a.name;
     head.title = a.activity;
@@ -2432,7 +2432,7 @@ function applyGridMode() {
     // Começa com o terminal que estava na tela.
     const sel = state.agents.find((a) => a.id === selectedAgent);
     grid = logic.gridPrune(grid, state.agents);
-    if (sel) grid = logic.gridOpen(grid, sel.id, logic.gridProject(sel), Date.now()).slots;
+    if (sel) grid = logic.gridOpen(grid, sel.id, sel.roomId, Date.now()).slots;
     setGrid(grid);
     // A lista é por onde se abre uma tela: fica à vista.
     document.body.classList.remove('dir-hidden');

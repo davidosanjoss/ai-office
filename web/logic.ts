@@ -788,11 +788,11 @@ export function shellBubble(a: Agent, now: number): { short: string; long: strin
 
 // ---------- multi-telas ----------
 
-/** Uma tela da grade: o terminal de um agente, de um projeto. */
+/** Uma tela da grade: o terminal de um agente ou terminal de uma sala. */
 export interface GridSlot {
   agentId: string;
-  /** Sala e projeto (`sala:projeto`): um agente de projeto já aberto troca o da tela dele. */
-  project: string;
+  /** Sala do agente: trocar entre os agentes e terminais da sala troca o da tela dela. */
+  room: string;
   pinned: boolean;
   /** Última vez que você abriu, clicou ou digitou nela: a mais antiga sem pin é a que sai. */
   usedAt: number;
@@ -800,20 +800,16 @@ export interface GridSlot {
 
 export const GRID_MAX = 4;
 
-/** Chave do projeto de um agente na grade. */
-export function gridProject(a: Pick<Agent, 'roomId' | 'projectId'>): string {
-  return `${a.roomId}:${a.projectId ?? ''}`;
-}
-
 /**
- * Abre o terminal de um agente na grade (até 4 telas). Já aberto: só marca o uso. Projeto já
- * aberto numa tela sem pin: troca o agente dela, no mesmo lugar. Senão ocupa uma tela nova ou,
+ * Abre o terminal de um agente na grade (até 4 telas). Já aberto: só marca o uso. Sala já
+ * aberta numa tela sem pin: troca o agente dela, no mesmo lugar (uma tela por sala, com
+ * quantos agentes e terminais ela tiver). Senão ocupa uma tela nova ou,
  * com as 4 ocupadas, a sem pin usada há mais tempo. Todas com pin: `full`, nada muda.
  */
-export function gridOpen(slots: GridSlot[], agentId: string, project: string, now: number): { slots: GridSlot[]; replaced?: string; full?: boolean } {
+export function gridOpen(slots: GridSlot[], agentId: string, room: string, now: number): { slots: GridSlot[]; replaced?: string; full?: boolean } {
   if (slots.some((s) => s.agentId === agentId)) return { slots: gridTouch(slots, agentId, now) };
-  const fresh: GridSlot = { agentId, project, pinned: false, usedAt: now };
-  const same = slots.findIndex((s) => s.project === project && !s.pinned);
+  const fresh: GridSlot = { agentId, room, pinned: false, usedAt: now };
+  const same = slots.findIndex((s) => s.room === room && !s.pinned);
   if (same >= 0) return { slots: slots.map((s, i) => (i === same ? fresh : s)), replaced: slots[same].agentId };
   if (slots.length < GRID_MAX) return { slots: [...slots, fresh] };
   const free = slots.filter((s) => !s.pinned);
@@ -841,14 +837,15 @@ export function gridPrune(slots: GridSlot[], agents: Pick<Agent, 'id'>[]): GridS
   return kept.length === slots.length ? slots : kept;
 }
 
-/** Grade guardada no navegador: só o que tem a forma certa, no máximo 4. */
+/** Grade guardada no navegador: só o que tem a forma certa, no máximo 4. A antiga guardava `sala:projeto`. */
 export function gridParse(raw: string | null): GridSlot[] {
   try {
     const list = JSON.parse(raw ?? '[]');
     if (!Array.isArray(list)) return [];
     return list
-      .filter((s) => s && typeof s.agentId === 'string' && typeof s.project === 'string')
-      .map((s) => ({ agentId: s.agentId, project: s.project, pinned: !!s.pinned, usedAt: Number(s.usedAt) || 0 }))
+      .map((s) => ({ s, room: s && typeof s.room === 'string' ? s.room : s && typeof s.project === 'string' ? s.project.split(':')[0] : undefined }))
+      .filter(({ s, room }) => room && typeof s.agentId === 'string')
+      .map(({ s, room }) => ({ agentId: s.agentId, room: room as string, pinned: !!s.pinned, usedAt: Number(s.usedAt) || 0 }))
       .slice(0, GRID_MAX);
   } catch {
     return [];
