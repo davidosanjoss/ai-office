@@ -9,13 +9,15 @@ import { addWorktree } from './git.ts';
 import { modelLaunch, modelsForAgent, modelsLabel } from '../shared/models.ts';
 import { agySessionSettings, agyUserStatusLine, antigravityArgs, ensureAgyPlugin, setAgyPrompt } from './antigravity.ts';
 import { codexArgs, setCodexPrompt } from './codex.ts';
-import { agyHasMemory, claudeWiring, codexMemory } from './memory.ts';
+import { agyHasMemory, claudeHasMemory, claudeWiring, codexMemory, memoryBridge } from './memory.ts';
 import { nowText, projectOf, roomContext } from './projects.ts';
 import { agentMovedOn } from './permissions.ts';
 import { forgetShells } from './live.ts';
 import { CLAUDE_DIR, CODEX_DIR, DATA_DIR, HOST, PORT, officeMcpServer, antigravityBin, claudeBin, codexBin, defaultShell, isWindows, ptyCommand } from './platform.ts';
 import { store } from './store.ts';
 import { buildDossier, contextInfo, setPendingDossier } from './context.ts';
+import { type ProfessionId, professionFromName } from '../shared/professions.ts';
+import { recordSessionProfession } from './profession-usage.ts';
 
 const HOOK_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'office-hook.mjs');
 const PERMISSION_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'office-permission.mjs');
@@ -45,6 +47,24 @@ const running = new Map<string, IPty>();
 // Fica guardado mesmo depois que o processo termina, para você ver o que ele mostrou ao sair.
 const scrollbacks = new Map<string, string>();
 
+/** Ferramentas do ai-memory liberadas nas sessões do escritório (leitura e atualização de docs/todos/contexto). */
+const MEMORY_MCP_TOOLS = [
+  'memory_query',
+  'memory_read_page',
+  'memory_briefing',
+  'memory_explore',
+  'memory_recent',
+  'memory_status',
+  'memory_read_session_observations',
+  'memory_message_list',
+  'memory_message_send',
+  'memory_message_pop',
+  'memory_handoff_list',
+  'memory_write_page',
+  'memory_patch_page',
+  'memory_feedback',
+];
+
 /** Settings passado com --settings: só as sessões do escritório recebem esses hooks. */
 function hookSettings() {
   const command = `"${process.execPath}" "${HOOK_SCRIPT}"`;
@@ -59,8 +79,13 @@ function hookSettings() {
   const statusLine = { type: 'command', command: `"${process.execPath}" "${STATUSLINE_SCRIPT}"` };
   // Pedidos de permissão e perguntas também aparecem no escritório (o hook espera a sua resposta lá).
   hooks.PermissionRequest = [{ matcher: '', hooks: [{ type: 'command', command: `"${process.execPath}" "${PERMISSION_SCRIPT}"`, timeout: 600 }] }];
-  // Esperar um subagente só lê: não precisa de aprovação a cada vez. Delegar e enviar pedem.
-  return { hooks, statusLine, permissions: { allow: ['mcp__ai-office__aguardar'] } };
+  const allow = [
+    'mcp__ai-office__aguardar',
+    'mcp__ai-office__cotas',
+    ...MEMORY_MCP_TOOLS.flatMap((t) => [`mcp__ai-memory__${t}`, `mcp__ai-office-memory__${t}`]),
+  ];
+  // Esperar subagente, consultar cotas e usar o ai-memory não pedem aprovação a cada vez. Delegar e enviar pedem.
+  return { hooks, statusLine, permissions: { allow } };
 }
 fs.writeFileSync(SETTINGS_FILE, JSON.stringify(hookSettings(), null, 2));
 
@@ -114,7 +139,7 @@ export function writeNowFile(room: Room) {
  * sistema, os projetos vizinhos, os documentos da raiz e a memória compartilhada).
  */
 export function agentPromptFile(agent: Agent, room: Room, floor: Floor | undefined): string {
-  const memory = agent.kind === 'codex' ? !!codexMemory() : agent.kind === 'antigravity' ? agyHasMemory() : claudeWiring().mcp;
+  const memory = agent.kind === 'codex' ? !!codexMemory() : agent.kind === 'antigravity' ? agyHasMemory() : claudeHasMemory();
   const parts = [floor?.defaults?.instructions?.trim(), roomContext(room, agent, { memory, nowFile: nowFile(room.id) })];
   const file = path.join(roomDir(room.id), `prompt-${agent.id}.md`);
   fs.mkdirSync(roomDir(room.id), { recursive: true });
@@ -199,6 +224,7 @@ export async function createAgent(
     incidentId?: string;
     projectId?: string;
     kind?: 'claude' | 'codex' | 'antigravity';
+    profession?: ProfessionId;
     /** Ajusta o agente antes de o processo abrir (a delegação prepara a tarefa do SessionStart). */
     setup?: (agent: Agent) => void;
   },
@@ -236,8 +262,14 @@ export async function createAgent(
     createdAt: Date.now(),
     // Contratado para um incidente: vai direto para a sala de guerra e sai quando ela fecha.
     ...(opts.incidentId ? { incidentId: opts.incidentId, forIncident: true } : {}),
+    ...(opts.profession ? { profession: opts.profession } : {}),
   };
   opts.setup?.(agent);
+  const prof = agent.profession ?? professionFromName(agent.name);
+  if (prof) {
+    agent.profession = prof;
+    recordSessionProfession(agent.sessionId, prof);
+  }
   store.putAgent(agent);
   spawn(agent, false);
   store.log(id, opts.incidentId ? `${name} foi chamado para a sala de guerra` : `${name} entrou na sala`, 'system');
@@ -291,6 +323,7 @@ export async function freshAgent(id: string) {
   // No Claude o escritório escolhe o ID da sessão nova; no Codex e no Antigravity ele nasce na
   // sessão e chega no SessionStart.
   const sessionId = current.kind === 'codex' || current.kind === 'antigravity' ? '' : randomUUID();
+  recordSessionProfession(sessionId, current.profession ?? professionFromName(current.name));
   appendScrollback(id, '\r\n\x1b[2m──── sessão nova com resumo ────\x1b[0m\r\n');
   store.patchAgent(id, {
     sessionId,
@@ -436,12 +469,18 @@ function spawn(agent: Agent, resume: boolean) {
   });
 }
 
-/** O MCP do escritório para uma sessão do Claude Code (delegar a subagentes de outros provedores). */
+/** O MCP do escritório para uma sessão do Claude Code (delegar a subagentes + ponte ai-memory se faltar no global). */
 function officeMcpFile(agentId: string): string {
   const dir = path.join(DATA_DIR, 'mcp');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${agentId}.json`);
-  fs.writeFileSync(file, JSON.stringify({ mcpServers: { 'ai-office': { type: 'stdio', ...officeMcpServer(agentId) } } }, null, 2));
+  const servers: Record<string, unknown> = { 'ai-office': { type: 'stdio', ...officeMcpServer(agentId) } };
+  const bridge = !claudeWiring().mcp ? memoryBridge() : undefined;
+  if (bridge) {
+    const env = Object.fromEntries(Object.entries(bridge.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+    servers['ai-office-memory'] = { type: 'stdio', command: bridge.file, args: bridge.args, env };
+  }
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: servers }, null, 2));
   return file;
 }
 

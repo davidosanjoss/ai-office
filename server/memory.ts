@@ -195,6 +195,10 @@ export function agyHasMemory(configDir = ANTIGRAVITY_CONFIG_DIR): boolean {
   return agyWiring(configDir).mcp || !!memoryBridge();
 }
 
+export function claudeHasMemory(): boolean {
+  return claudeWiring().mcp || !!memoryBridge();
+}
+
 async function install(step: (s: string) => void) {
   const docker = dockerBin();
   if (!docker) throw new MemoryError('O Docker não está instalado. Instale-o (https://docs.docker.com/get-docker/) e tente de novo.');

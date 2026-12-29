@@ -12,34 +12,47 @@ const agentId = process.env.AI_OFFICE_AGENT_ID;
 
 const TOOLS = [
   {
-    name: 'delegar',
-    description:
-      'Abre um subagente de outro provedor (claude, codex ou antigravity/gemini) nesta sala para fazer uma tarefa, quando o usuário pedir. Ele recebe a tarefa, o contexto da sala e um resumo curto da sua atividade; o resto ele busca no ai-memory. Escreva a tarefa completa (objetivo, arquivos, critério de pronto). Devolve o id; o resultado vem com aguardar.',
+    name: 'cotas',
+    description: 'Consulta cota 5h/semanal dos provedores (claude, codex, antigravity) e recomenda por profissão.',
     inputSchema: {
       type: 'object',
       properties: {
-        provedor: { type: 'string', enum: ['claude', 'codex', 'antigravity'] },
+        profissao: { type: 'string', description: 'Opcional: backend, frontend, debugger, reviewer, security, qa, architect, marketing' },
+        excluir_provedor: { type: 'string', enum: ['claude', 'codex', 'antigravity'] },
+      },
+    },
+  },
+  {
+    name: 'delegar',
+    description:
+      'Abre subagente (auto, claude, codex ou antigravity) nesta sala. Com auto + profissao, escolhe pela cota 5h/semanal e aplica papel/skills Asgard. Devolve id; use aguardar.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        provedor: { type: 'string', enum: ['auto', 'claude', 'codex', 'antigravity'] },
         tarefa: { type: 'string' },
+        profissao: { type: 'string', description: 'Opcional: backend/sindri, frontend/freya, debugger/huginn, reviewer/tyr, security/heimdall, qa/skadi, architect/mimir, marketing/bragi' },
+        excluir_provedor: { type: 'string', enum: ['claude', 'codex', 'antigravity'], description: 'Evita provedor (revisão cross-model)' },
         projeto: { type: 'string', description: 'Projeto da sala (padrão: o seu)' },
-        worktree: { type: 'boolean', description: 'Trabalhar numa branch própria (padrão: não)' },
+        worktree: { type: 'boolean', description: 'Branch própria (padrão segue a profissão ou não)' },
       },
       required: ['provedor', 'tarefa'],
     },
   },
   {
     name: 'aguardar',
-    description: 'Espera um subagente seu terminar e devolve só a resposta final dele. Sem id, lista os seus subagentes.',
+    description: 'Espera subagente terminar e devolve a resposta final. Sem id, lista os seus.',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'string' },
-        segundos: { type: 'number', description: 'Quanto esperar (padrão 50, máximo 240)' },
+        segundos: { type: 'number', description: 'Espera (padrão 50, máx 240)' },
       },
     },
   },
   {
     name: 'enviar',
-    description: 'Manda mais uma mensagem a um subagente seu (correção ou próximo passo); a resposta vem com aguardar.',
+    description: 'Manda mensagem a um subagente seu (correção ou próximo passo); resposta via aguardar.',
     inputSchema: {
       type: 'object',
       properties: { id: { type: 'string' }, mensagem: { type: 'string' } },

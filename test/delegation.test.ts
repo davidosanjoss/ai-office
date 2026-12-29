@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { REPLY_MAX, childText, delegationBrief, delegationPrompt, parseKind } from '../shared/delegation.ts';
+import { REPLY_MAX, childText, delegationBrief, delegationPrompt, parseKind, parseProviderChoice } from '../shared/delegation.ts';
+import { PROFESSIONS } from '../shared/professions.ts';
 import { codexArgs } from '../server/codex.ts';
 import type { Agent } from '../shared/types.ts';
 
@@ -26,16 +27,38 @@ describe('delegação entre provedores: o que vai e o que volta', () => {
     expect(text).toMatch(/- abra um subagente do codex x+…\n/);
     expect(text).toContain('- Parser novo');
     expect(text).toContain('memory_query');
+    expect(text).toContain('memory_briefing');
+    expect(text).toContain('memory_write_page');
     expect(text).toContain('/d/salas/r1/agora.md');
     // Curto: não leva a conversa de quem pediu.
     expect(text.length).toBeLessThan(1500);
-    expect(delegationBrief({ ...base, memory: false, prompts: [], todos: [], activity: undefined })).not.toMatch(/memory_query|## A atividade/);
+    expect(delegationBrief({ ...base, memory: false, prompts: [], todos: [], activity: undefined })).not.toMatch(/memory_query|## A atividade|## Memória/);
+    expect(delegationBrief({ ...base, memoryScope: { workspace: 'default', project: 'app' } })).toContain('(workspace `default`, project `app`)');
   });
 
-  it('a mensagem digitada é uma linha só, e os provedores aceitam sinônimos', () => {
+  it('a mensagem digitada é uma linha só, e os provedores aceitam sinônimos e auto', () => {
     expect(delegationPrompt('Ana')).not.toMatch(/\n/);
     expect(delegationPrompt('Ana').startsWith('[AI Office]')).toBe(true);
     expect([parseKind('Gemini'), parseKind('codex'), parseKind('claude-code'), parseKind('gpt')]).toEqual(['antigravity', 'codex', 'claude', undefined]);
+    expect([parseProviderChoice('auto'), parseProviderChoice('automático'), parseProviderChoice('claude'), parseProviderChoice('gpt')]).toEqual([
+      'auto',
+      'auto',
+      'claude',
+      undefined,
+    ]);
+  });
+
+  it('quando uma profissão Asgard é informada, o briefing injeta papel, skills, ponytail e token-diet', () => {
+    const backend = delegationBrief({ ...base, profession: PROFESSIONS.backend, diet: 'ultra' });
+    expect(backend).toContain('## Papel e Skills (Asgard)');
+    expect(backend).toContain('**Sindri — Engenheiro Backend / Core**');
+    expect(backend).toContain('`test-driven-development`');
+    expect(backend).toContain('Ponytail: modo `full`');
+    expect(backend).toContain('Token-diet: modo `ultra`');
+
+    const reviewer = delegationBrief({ ...base, profession: PROFESSIONS.reviewer });
+    expect(reviewer).toContain('**Tyr — Revisor (Cross-Model)** (somente leitura');
+    expect(reviewer).toContain('`ponytail-review`');
   });
 
   it('quem pediu lê só o estado e a resposta final, cortada', () => {

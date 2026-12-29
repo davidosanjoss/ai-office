@@ -259,4 +259,30 @@ describe('sessão de cada IA', () => {
     // Limite que já reiniciou não vale mais.
     expect(providerSessions([], { now, prices: DEFAULT_PRICES, plans: { codex: parseCodexLimits({ primary: { used_percent: 90, window_minutes: 300, resets_at: (now - H) / 1000 } }, now - 6 * H) } })).toEqual([]);
   });
+
+  it('agrupa consumo por profissão (Asgard) no formato "deus . profissão" com modelos gastos por cada uma', () => {
+    const recs = [
+      rec({ source: 'codex', model: 'gpt-6.2-sol', session: 's-sindri', ts: now - H, input: 3000, output: 1000 }),
+      rec({ source: 'claude', model: 'claude-opus-5-5', session: 's-sindri-2', ts: now - 30 * 60_000, input: 1000, output: 500 }),
+      rec({ source: 'antigravity', model: 'gemini-4-neon', session: 's-freya', ts: now - 20 * 60_000, input: 2000, output: 500 }),
+      rec({ source: 'claude', model: 'claude-sonnet-5-5', session: 's-livre', ts: now - 10 * 60_000, input: 400, output: 100 }),
+    ];
+    const map: Record<string, 'backend' | 'frontend'> = { 's-sindri': 'backend', 's-sindri-2': 'backend', 's-freya': 'frontend' };
+    const s = summarize(recs, {
+      from: now - 24 * H,
+      to: now + 1,
+      now,
+      locate: (cwd) => ({ key: cwd, label: cwd }),
+      prices: DEFAULT_PRICES,
+      professionOf: (r) => (r.session ? map[r.session] : undefined),
+    });
+    expect(s.byProfession?.map((p) => [p.profession, p.label, p.responses])).toEqual([
+      ['backend', 'Sindri . Engenheiro Backend / Core', 2],
+      ['frontend', 'Freya . Engenheiro Frontend / UI', 1],
+      ['livre', 'Livre . Agente independente', 1],
+    ]);
+    expect(s.byProfession?.[0].byModel).toEqual({ 'gpt-6.2-sol': 4000, 'claude-opus-5-5': 1500 });
+    // Sessão aberta de cada IA também carrega os tokens por modelo.
+    expect(s.providers?.find((p) => p.source === 'codex')?.window?.byModel).toEqual({ 'gpt-6.2-sol': 4000 });
+  });
 });

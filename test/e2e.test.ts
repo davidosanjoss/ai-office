@@ -1121,6 +1121,7 @@ describe.skipIf(!chrome)('interface (navegador headless)', () => {
     await page.waitForFunction(() => [...document.querySelectorAll('#usage-places tr')].some((r) => r.textContent?.includes('SAFF Faturamento · ms-sales')));
     expect(await page.$$('#usage-chart path.bar')).not.toHaveLength(0);
     expect(await page.$eval('#usage-legend', (e) => e.textContent)).toContain('claude');
+    expect(await page.$eval('#usage-professions', (e) => e.textContent)).toContain('Livre . Agente independente');
     expect(await page.$('#usage-models tr[data-model="claude-opus-5-5"] input[name=input]')).not.toBeNull();
     const openAIPrice = await page.$$eval('#usage-models tr[data-model="gpt-6.2-sol"] input', (inputs) =>
       Object.fromEntries(inputs.map((input) => [input.name, Number(input.value)])),

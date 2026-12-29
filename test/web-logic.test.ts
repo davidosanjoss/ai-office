@@ -696,7 +696,7 @@ describe('consumo: sessão de cada IA', () => {
   it('limites oficiais com o plano, estimativa quando o CLI não informa', () => {
     const cards = logic.providerCards(
       [
-        { source: 'claude', window: { start: now - H, end: now + 4 * H, official: false, tokens, cost: 1.5, responses: 3 } },
+        { source: 'claude', window: { start: now - H, end: now + 4 * H, official: false, tokens, cost: 1.5, responses: 3, byModel: { 'claude-opus-5-6': 3000, 'claude-sonnet-5-6': 1200 } } },
         {
           source: 'codex',
           plan: { fiveHour: { usedPct: 85, resetsAt: now + 2 * H }, sevenDay: { usedPct: 4, resetsAt: now + 72 * H }, planType: 'plus', updatedAt: now },
@@ -707,7 +707,7 @@ describe('consumo: sessão de cada IA', () => {
       now,
     );
     expect(cards.map((c) => c.label)).toEqual(['Claude Code', 'Codex', 'Antigravity (Gemini)']);
-    expect(cards[0]).toMatchObject({ limits: [], tokens: '4,2 mil tokens · 3 respostas' });
+    expect(cards[0]).toMatchObject({ limits: [], tokens: '4,2 mil tokens · 3 respostas', models: 'claude-opus-5-6: 3,0 mil · claude-sonnet-5-6: 1,2 mil' });
     expect(cards[0].session).toContain('(estimada)');
     expect(cards[0].note).toContain('Estimativa');
     expect(cards[1].limits.map((l) => [l.name, l.pct, l.high])).toEqual([['Sessão (5 h)', 85, true], ['Semana', 4, false]]);

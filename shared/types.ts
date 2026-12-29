@@ -124,6 +124,8 @@ export interface Agent {
   forIncident?: boolean;
   /** Subagente aberto por outro agente (delegação entre provedores): quem pediu. */
   delegatedBy?: { id: string; name: string };
+  /** Profissão Asgard quando o agente atua no Modo Orquestrado (Odin, Sindri, Freya…). */
+  profession?: import('./professions.ts').ProfessionId;
 }
 
 /** Uma mensagem no chat da sala de guerra. */

@@ -9,6 +9,8 @@ import { sessionStartOutput, stopDecision, takeDossier, takeFirstPrompt } from '
 import { onDelegateStop } from './delegation.ts';
 import { writeInput } from './agents.ts';
 import { FRESH_PROMPT } from '../shared/context.ts';
+import { professionFromName } from '../shared/professions.ts';
+import { recordSessionProfession } from './profession-usage.ts';
 
 interface HookBody {
   event: string;
@@ -31,6 +33,7 @@ export function handleHook({ event, agentId, payload }: HookBody): object | unde
   if (agent.kind === 'codex') {
     if (event === 'SessionStart') {
       const valid = typeof payload.session_id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payload.session_id);
+      if (valid) recordSessionProfession(payload.session_id, agent.profession ?? professionFromName(agent.name));
       store.patchAgent(id, { ...(valid ? { sessionId: payload.session_id } : {}), status: 'idle', activity: 'Pronto para trabalhar' });
       // O contexto da sala entra como texto (o developer_instructions só aponta o arquivo); na
       // retomada ele já está na conversa. Na sessão nova com resumo, vai junto o dossiê.
@@ -55,6 +58,7 @@ export function handleHook({ event, agentId, payload }: HookBody): object | unde
     if (['PostToolUse', 'PreInvocation', 'Stop'].includes(event)) agentMovedOn(id);
     switch (event) {
       case 'SessionStart': {
+        if (convId) recordSessionProfession(convId, agent.profession ?? professionFromName(agent.name));
         store.patchAgent(id, { ...(convId ? { sessionId: convId } : {}), status: 'idle', activity: 'Pronto para trabalhar' });
         onSessionStart(id);
         // O contexto da sala e, na sessão nova com resumo, o dossiê (e o escritório digita a primeira mensagem).

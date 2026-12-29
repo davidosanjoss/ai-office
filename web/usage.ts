@@ -2,7 +2,7 @@
 // dia e fonte, por modelo (com os preços editáveis) e na janela atual do plano do Claude.
 // Cobre o mapa e os terminais enquanto está aberto; Esc ou × fecha.
 
-import { type Price, type UsageRow, type UsageSummary, formatTokens, formatUsd, priceFor, totalTokens } from '../shared/usage.ts';
+import { type Price, type ProfessionUsageRow, type UsageRow, type UsageSummary, formatTokens, formatUsd, priceFor, totalTokens } from '../shared/usage.ts';
 import * as logic from './logic.ts';
 import { DayPanel } from './day.ts';
 
@@ -109,7 +109,36 @@ export class UsagePanel {
     $('#usage-window tbody').innerHTML = s.window
       ? this.rows(logic.topPlaces(s.window.places, 12), s.window.total)
       : '<tr><td colspan="6" class="muted">Nenhuma janela do plano aberta agora.</td></tr>';
+    this.renderProfessions(s.byProfession ?? [], total);
     this.renderModels(s);
+  }
+
+  /** Consumo agrupado por profissão Asgard ("nome_do_deus . nome_profissão") + agentes independentes. */
+  private renderProfessions(rows: ProfessionUsageRow[], total: number) {
+    if (!rows.length) {
+      $('#usage-professions tbody').innerHTML = '<tr><td colspan="7" class="muted">Nenhum consumo no período.</td></tr>';
+      return;
+    }
+    $('#usage-professions tbody').innerHTML = rows
+      .map((r) => {
+        const t = totalTokens(r.tokens);
+        const share = total ? (t / total) * 100 : 0;
+        const models = Object.entries(r.byModel)
+          .sort(([, a], [, b]) => b - a)
+          .slice(0, 3)
+          .map(([m, n]) => `${m} (${formatTokens(n)})`)
+          .join(', ');
+        return `<tr data-profession="${esc(r.profession)}">
+          <td class="place"><span><b>${esc(r.label)}</b></span><span class="share"><i style="width:${share.toFixed(1)}%"></i></span></td>
+          <td class="prof-models">${esc(models || '—')}</td>
+          <td class="num">${formatTokens(r.tokens.input + r.tokens.cacheWrite)}</td>
+          <td class="num">${formatTokens(r.tokens.cacheRead)}</td>
+          <td class="num">${formatTokens(r.tokens.output)}</td>
+          <td class="num"><b>${formatTokens(t)}</b></td>
+          <td class="num">${formatUsd(r.cost)}</td>
+        </tr>`;
+      })
+      .join('');
   }
 
   /** Sessão de cada IA: Claude, Codex e Antigravity, cada uma com a sua janela e os seus limites. */
@@ -125,7 +154,7 @@ export class UsagePanel {
           ${c.limits
             .map((l) => `<div class="provider-limit${l.high ? ' high' : ''}"><span>${esc(l.name)}</span><b>${l.high ? '⚠ ' : ''}${l.pct}%</b>${meter(l.pct)}<small>reinicia ${esc(l.resets)}</small></div>`)
             .join('')}
-          ${c.tokens ? `<div class="provider-spend"><b>${esc(c.tokens)}</b><small>${esc(c.cost ?? '')} na API, nesta sessão</small></div>` : ''}
+          ${c.tokens ? `<div class="provider-spend"><b>${esc(c.tokens)}</b><small>${esc(c.cost ?? '')} na API, nesta sessão</small>${c.models ? `<small class="provider-models">${esc(c.models)}</small>` : ''}</div>` : ''}
           <small class="muted">${esc(c.note)}</small>
         </div>`,
       )
@@ -239,9 +268,12 @@ export class UsagePanel {
       .map((model) => {
         const m = used.get(model);
         const price = priceFor(model, p.prices);
+        const breakdown = m
+          ? `<small class="model-breakdown">in ${formatTokens(m.tokens.input + m.tokens.cacheWrite)} · cache ${formatTokens(m.tokens.cacheRead)} · out ${formatTokens(m.tokens.output)}</small>`
+          : '';
         return `<tr data-model="${esc(model)}">
           <td><b>${esc(model)}</b><small class="muted"> ${esc(m?.source ?? '')}${p.custom.includes(model) ? ' · preço seu' : ''}</small></td>
-          <td class="num">${m ? formatTokens(totalTokens(m.tokens)) : '—'}</td>
+          <td class="num">${m ? `<b>${formatTokens(totalTokens(m.tokens))}</b>${breakdown}` : '—'}</td>
           <td class="num">${m?.cost !== undefined ? formatUsd(m.cost) : m ? 'sem preço' : '—'}</td>
           ${cell(price, 'input')}${cell(price, 'output')}${cell(price, 'cacheWrite5m')}${cell(price, 'cacheWrite1h')}${cell(price, 'cacheRead')}
           <td><button class="btn small" type="submit" value="${esc(model)}">Salvar</button></td>

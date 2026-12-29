@@ -3,7 +3,10 @@
 // o subagente recebe a tarefa e um resumo curto da atividade de quem pediu (o resto ele busca no
 // ai-memory e no quadro da sala, se precisar); quem pediu recebe só a resposta final.
 
+import type { DietLevel, Profession } from './professions.ts';
+
 export type DelegateKind = 'claude' | 'codex' | 'antigravity';
+export type ProviderChoice = DelegateKind | 'auto';
 export const DELEGATE_KINDS: DelegateKind[] = ['claude', 'codex', 'antigravity'];
 
 export const KIND_LABEL: Record<DelegateKind, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity (Gemini)' };
@@ -26,6 +29,13 @@ export function parseKind(v: unknown): DelegateKind | undefined {
   return (DELEGATE_KINDS as string[]).includes(s) ? (s as DelegateKind) : undefined;
 }
 
+/** Como parseKind, mas também aceita "auto" (roteamento pela cota 5h/semanal). */
+export function parseProviderChoice(v: unknown): ProviderChoice | undefined {
+  const s = String(v ?? '').trim().toLowerCase();
+  if (s === 'auto' || s === 'automatico' || s === 'automático') return 'auto';
+  return parseKind(v);
+}
+
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 export interface BriefInput {
@@ -41,6 +51,12 @@ export interface BriefInput {
   branch?: string;
   nowFile: string;
   memory: boolean;
+  /** Escopo do projeto no ai-memory (passado explicitamente para clientes estáticos como Codex/Antigravity). */
+  memoryScope?: { workspace: string; project: string };
+  /** Profissão Asgard quando o subagente atua no Modo Orquestrado. */
+  profession?: Profession;
+  /** Nível de token-diet ajustado pela pressão de cota do provedor escolhido. */
+  diet?: DietLevel;
 }
 
 /** O que o subagente recebe no começo da sessão: a tarefa e um resumo curto de quem pediu. */
@@ -50,6 +66,18 @@ export function delegationBrief(b: BriefInput): string {
     `Você é um subagente aberto pelo AI Office a pedido de ${b.parentName}, que trabalha no projeto ${b.project} (\`${b.cwd}\`${b.branch ? `, branch ${b.branch}` : ''}). Faça só esta tarefa. Ao terminar, responda com o resultado em poucas linhas (o que fez, os arquivos, o que ficou pendente): essa resposta final é o que volta para ${b.parentName}.`,
     `## Tarefa\n${b.task.trim()}`,
   ];
+  if (b.profession) {
+    const rules: string[] = [
+      `Papel: **${b.profession.codename} — ${b.profession.label}**${b.profession.readOnly ? ' (somente leitura: NÃO edite arquivos; devolva achados e correções sugeridas)' : ''}.`,
+      `Skills obrigatórias da profissão: ${b.profession.skills.map((s) => `\`${s}\``).join(', ')} (leia as relevantes antes de agir).`,
+    ];
+    if (b.profession.ponytail !== 'off') rules.push(`Ponytail: modo \`${b.profession.ponytail}\` (mínimo necessário, sem over-engineering).`);
+    const diet = b.diet ?? b.profession.diet;
+    if (diet !== 'off') rules.push(`Token-diet: modo \`${diet}\` (seja conciso e evite ler arquivos inteiros sem necessidade).`);
+    out.push(`## Papel e Skills (Asgard)\n${rules.map((r) => `- ${r}`).join('\n')}`);
+  } else if (b.diet && b.diet !== 'off') {
+    out.push(`## Economia de cota\n- Token-diet ativo em modo \`${b.diet}\`: seja telegráfico e economize leituras de contexto.`);
+  }
   const act: string[] = [];
   const prompts = b.prompts.slice(-3).map((p) => cut(p.replace(/\s+/g, ' ').trim(), 300)).filter(Boolean);
   if (prompts.length) act.push(`Pedidos recentes que ${b.parentName} recebeu:\n${prompts.map((p) => `- ${p}`).join('\n')}`);
@@ -57,9 +85,15 @@ export function delegationBrief(b: BriefInput): string {
   if (todos.length) act.push(`Tarefas abertas de ${b.parentName}:\n${todos.map((t) => `- ${t}`).join('\n')}`);
   if (b.activity) act.push(`Fazendo agora: ${cut(b.activity, 160)}`);
   if (act.length) out.push(`## A atividade de ${b.parentName} (resumo do escritório)\n${act.join('\n\n')}`);
-  const where = [`o quadro da sala (\`${b.nowFile}\`) diz o que cada agente está fazendo`];
-  if (b.memory) where.unshift('as decisões anteriores estão no ai-memory do projeto (`memory_query`)');
-  out.push(`Se precisar de mais contexto, ${where.join('; ')}. Não leia a conversa de ${b.parentName}.`);
+  if (b.memory) {
+    const scope = b.memoryScope ? ` (workspace \`${b.memoryScope.workspace}\`, project \`${b.memoryScope.project}\`)` : '';
+    out.push(
+      `## Memória compartilhada (ai-memory)${scope}\n` +
+        `- Antes de agir: busque documentação, decisões, armadilhas e a fazeres com \`memory_briefing\` / \`memory_query\` / \`memory_read_page\`.\n` +
+        `- Ao terminar: atualize no ai-memory (\`memory_patch_page\` / \`memory_write_page\`, com \`# Título\` no topo do \`body\` e sem \`title\`) decisões, docs, armadilhas e o que ficou nos a fazeres.`,
+    );
+  }
+  out.push(`O quadro da sala (\`${b.nowFile}\`) diz o que cada agente está fazendo. Não leia a conversa de ${b.parentName}.`);
   return out.join('\n\n');
 }
 

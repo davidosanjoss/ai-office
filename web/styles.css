@@ -2226,6 +2226,9 @@ body.dir-hidden #directory {
 .provider-limit.high .meter i { background: var(--waiting); }
 .provider-spend { display: flex; flex-direction: column; }
 .provider-spend b { font-size: 15px; }
+.provider-models { color: var(--muted); font-size: 11px; margin-top: 2px; }
+.prof-models { color: var(--muted); font-size: 11px; max-width: 260px; white-space: normal; }
+.model-breakdown { display: block; color: var(--muted); font-size: 10px; font-weight: normal; }
 .provider .meter { display: block; height: 6px; border-radius: 3px; background: var(--bg-2); overflow: hidden; margin: 2px 0; }
 .provider .meter i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
 

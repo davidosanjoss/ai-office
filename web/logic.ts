@@ -886,6 +886,8 @@ export interface ProviderCard {
   limits: { name: string; pct: number; resets: string; high: boolean }[];
   tokens?: string;
   cost?: string;
+  /** Resumo dos modelos usados na sessão aberta (ex.: "claude-opus-5-6: 120 mil"). */
+  models?: string;
   note: string;
 }
 
@@ -909,12 +911,20 @@ export function providerCards(providers: ProviderSession[] | undefined, now: num
         : p.source === 'antigravity'
           ? 'Estimativa: o limite oficial chega quando um agente Antigravity aberto pelo escritório atualizar a statusline.'
           : 'Estimativa: o limite oficial chega na próxima resposta do Codex.';
+    const modelList = w?.byModel
+      ? Object.entries(w.byModel)
+          .sort(([, a], [, b]) => b - a)
+          .slice(0, 3)
+          .map(([m, n]) => `${m}: ${formatTokens(n)}`)
+          .join(' · ')
+      : '';
     return {
       source: p.source,
       label: PROVIDER_LABEL[p.source],
       session,
       limits,
       ...(w ? { tokens: `${formatTokens(totalTokens(w.tokens))} tokens · ${w.responses} ${w.responses === 1 ? 'resposta' : 'respostas'}`, cost: formatUsd(w.cost) } : {}),
+      ...(modelList ? { models: modelList } : {}),
       note,
     };
   });

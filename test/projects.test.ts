@@ -134,11 +134,15 @@ describe('roomContext', () => {
     expect(text).toContain('memory_message_send');
   });
 
-  it('sala de um projeto só não fala de vizinhos', () => {
+  it('sala de um projeto só não fala de vizinhos, mas instrui leitura e atualização de docs/a fazeres no ai-memory', () => {
     const repo = makeRepo('solo');
     const text = roomContext({ id: 'r', name: 'solo', path: repo, createdAt: 1, projects: [{ id: 'p', name: 'solo', path: repo, summary: '' }] }, {}, { ...opts, memory: true });
     expect(text).not.toContain('vizinhos');
     expect(text).toContain('Seu projeto no ai-memory');
+    expect(text).toContain('memory_briefing');
+    expect(text).toContain('memory_patch_page');
+    expect(text).toContain('memory_write_page');
+    expect(text).toContain('a fazeres');
   });
 });
 

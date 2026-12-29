@@ -36,6 +36,7 @@ import { ObsidianError, obsidianEvents, obsidianStatus, setObsidian, syncObsidia
 import { parseModels } from '../shared/models.ts';
 import { ANTHROPIC_CURRENT_MODELS, GOOGLE_STANDARD_PRICES, OPENAI_STANDARD_PRICES, type Place, type Price, type UsageRecord, costOf, dayKey, priceFor, summarize, tokensOf } from '../shared/usage.ts';
 import { codexPlanUsage, customPrices, prices, receiveRecords, setPrice, usageRecords } from './usage.ts';
+import { professionForRecord } from './profession-usage.ts';
 import { planUsage, recordPlan } from './plan.ts';
 import { startShellWatch } from './live.ts';
 import { officeVersion } from './version.ts';
@@ -490,7 +491,17 @@ export async function buildApp(opts: { port?: number } = {}) {
     const from = Number(req.query.from) || now - 7 * 24 * 3600 * 1000;
     const to = Number(req.query.to) || now + 1;
     // ler=1 (o painel aberto agora): lê o que há de novo mesmo que a última leitura seja recente.
-    return summarize(await usageRecords(req.query.ler === '1'), { from, to, now, locate: placeOf, prices: prices(), plan: planUsage(), codexPlan: codexPlanUsage(), agyPlan: planUsage('antigravity') });
+    return summarize(await usageRecords(req.query.ler === '1'), {
+      from,
+      to,
+      now,
+      locate: placeOf,
+      prices: prices(),
+      plan: planUsage(),
+      codexPlan: codexPlanUsage(),
+      agyPlan: planUsage('antigravity'),
+      professionOf: (r) => professionForRecord(r, store.agents.values()),
+    });
   });
 
   /** Outras fontes (Codex, Gemini, um script seu): um registro ou uma lista no formato UsageRecord. */

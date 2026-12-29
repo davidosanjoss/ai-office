@@ -20,14 +20,21 @@ import {
   delegationBrief,
   delegationPrompt,
   parseKind,
+  parseProviderChoice,
 } from '../shared/delegation.ts';
+import { PROFESSIONS, PROFESSION_IDS, type DietLevel, type Profession, parseProfession, professionName } from '../shared/professions.ts';
+import { type ProviderQuotaInput, chooseProvider, formatQuotasReport } from '../shared/routing.ts';
 import type { Agent } from '../shared/types.ts';
 import { createAgent, isRunning, nowFile, writeInput } from './agents.ts';
 import { CONTEXT_DIR, digestOf, setPendingDossier, tailLines, transcriptOf } from './context.ts';
 import { replyFrom } from './incidents.ts';
-import { agyHasMemory, claudeWiring, codexMemory } from './memory.ts';
-import { projectOf } from './projects.ts';
+import { agyHasMemory, claudeHasMemory, codexMemory } from './memory.ts';
+import { planUsage } from './plan.ts';
+import { antigravityBin, claudeBin, codexBin } from './platform.ts';
+import { recordSessionProfession } from './profession-usage.ts';
+import { memoryScope, projectOf } from './projects.ts';
 import { store } from './store.ts';
+import { codexPlanUsage, usageRecords } from './usage.ts';
 
 export class DelegationError extends Error {}
 
@@ -59,7 +66,7 @@ function depthOf(agent: Agent): number {
 function memoryFor(kind: DelegateKind): boolean {
   if (kind === 'codex') return !!codexMemory();
   if (kind === 'antigravity') return agyHasMemory();
-  return claudeWiring().mcp;
+  return claudeHasMemory();
 }
 
 /** Pedidos recentes de quem pediu, do arquivo da conversa dele (só o fim; sem modelo). */
@@ -75,14 +82,50 @@ export interface DelegateInput {
   projeto?: unknown;
   worktree?: unknown;
   nome?: unknown;
+  profissao?: unknown;
+  excluir_provedor?: unknown;
+}
+
+/** Snapshot ao vivo dos 3 provedores (disponibilidade + cotas oficiais 5h e semanal). */
+export async function providerQuotas(): Promise<ProviderQuotaInput[]> {
+  await usageRecords();
+  return [
+    { kind: 'claude', available: !!claudeBin(), plan: planUsage('claude') },
+    { kind: 'codex', available: !!codexBin(), plan: codexPlanUsage() },
+    { kind: 'antigravity', available: !!antigravityBin(), plan: planUsage('antigravity') },
+  ];
+}
+
+/** Relatório enxuto das cotas 5h/semanal e recomendações por profissão (tool MCP `cotas`). */
+export async function quotasReport(args: { profissao?: unknown; excluir_provedor?: unknown } = {}): Promise<string> {
+  const profRaw = String(args.profissao ?? '').trim();
+  const profession = profRaw ? parseProfession(profRaw) : undefined;
+  if (profRaw && !profession) {
+    throw new DelegationError(`Profissão "${args.profissao}" desconhecida. Use: ${PROFESSION_IDS.join(', ')}.`);
+  }
+  const exRaw = String(args.excluir_provedor ?? '').trim();
+  const excludeProvider = exRaw ? parseKind(exRaw) : undefined;
+  if (exRaw && !excludeProvider) throw new DelegationError('excluir_provedor deve ser claude, codex ou antigravity.');
+  return formatQuotasReport(await providerQuotas(), Date.now(), profession, excludeProvider);
 }
 
 /** Abre o subagente na sala de quem pediu, com a tarefa pronta para o primeiro SessionStart. */
 export async function delegate(parentId: string, input: DelegateInput): Promise<string> {
   const parent = store.agents.get(parentId);
   if (!parent || parent.kind === 'shell') throw new DelegationError('Só um agente do escritório pode delegar.');
-  const kind = parseKind(input.provedor);
-  if (!kind) throw new DelegationError('provedor deve ser claude, codex ou antigravity.');
+  const profRaw = String(input.profissao ?? '').trim();
+  const professionId = profRaw ? parseProfession(profRaw) : undefined;
+  if (profRaw && !professionId) {
+    throw new DelegationError(`Profissão "${input.profissao}" desconhecida. Use: ${PROFESSION_IDS.join(', ')}.`);
+  }
+  const profession: Profession | undefined = professionId ? PROFESSIONS[professionId] : undefined;
+
+  const exRaw = String(input.excluir_provedor ?? '').trim();
+  const excludeProvider = exRaw ? parseKind(exRaw) : undefined;
+  if (exRaw && !excludeProvider) throw new DelegationError('excluir_provedor deve ser claude, codex ou antigravity.');
+
+  const choice = parseProviderChoice(input.provedor ?? (profession ? 'auto' : undefined));
+  if (!choice) throw new DelegationError('provedor deve ser auto, claude, codex ou antigravity.');
   const task = String(input.tarefa ?? '').trim();
   if (!task) throw new DelegationError('Descreva a tarefa.');
   if (task.length > 20_000) throw new DelegationError('A tarefa passou de 20 mil caracteres: resuma e aponte arquivos.');
@@ -94,6 +137,33 @@ export async function delegate(parentId: string, input: DelegateInput): Promise<
   const wanted = String(input.projeto ?? '').trim().toLowerCase();
   const project = wanted ? room.projects?.find((p) => p.id === wanted || p.name.toLowerCase() === wanted) : projectOf(room, parent.projectId);
   if (!project) throw new DelegationError(`Projeto "${input.projeto}" não está na sala. Projetos: ${(room.projects ?? []).map((p) => p.name).join(', ')}.`);
+
+  let kind: DelegateKind;
+  let diet: DietLevel | undefined;
+  let routingReason: string | undefined;
+  if (choice === 'auto') {
+    const decision = chooseProvider(await providerQuotas(), { now: Date.now(), profession: professionId, excludeProvider });
+    if (!decision.chosen) throw new DelegationError(decision.reason);
+    kind = decision.chosen;
+    diet = decision.diet;
+    routingReason = decision.reason;
+  } else {
+    kind = choice;
+    if (profession) {
+      const quotas = await providerQuotas();
+      const cand = chooseProvider(quotas, { now: Date.now(), profession: professionId }).candidates.find((c) => c.kind === kind);
+      diet = cand?.diet ?? profession.diet;
+    }
+  }
+
+  const useWorktree = typeof input.worktree === 'boolean' ? input.worktree : (profession?.defaultWorktree ?? false);
+  const existingNames = [...store.agents.values()].filter((a) => a.roomId === room.id).map((a) => a.name);
+  const chosenName =
+    typeof input.nome === 'string' && input.nome.trim()
+      ? input.nome.trim()
+      : professionId
+        ? professionName(professionId, existingNames)
+        : undefined;
 
   const parentKind = kindOf(parent);
   const brief = delegationBrief({
@@ -108,22 +178,35 @@ export async function delegate(parentId: string, input: DelegateInput): Promise<
     branch: parent.worktreeBranch,
     nowFile: nowFile(room.id),
     memory: memoryFor(kind),
+    memoryScope: memoryScope(project.path),
+    profession,
+    diet,
   });
   const child = await createAgent(room.id, {
     kind,
     projectId: project.id,
-    worktree: input.worktree === true,
-    name: typeof input.nome === 'string' ? input.nome : undefined,
+    worktree: useWorktree,
+    name: chosenName,
     // Antes de o processo abrir: a tarefa espera o primeiro SessionStart dele.
     setup: (a) => {
       a.delegatedBy = { id: parent.id, name: parent.name };
+      if (professionId) {
+        a.profession = professionId;
+        recordSessionProfession(a.sessionId, professionId);
+      }
       setPendingDossier(a.id, a.sessionId, brief, delegationPrompt(parent.name));
       delegations.set(a.id, { parentId: parent.id, asked: 1, answered: 0, queue: [] });
     },
   });
-  store.log(parent.id, `Delegou a ${child.name} (${KIND_LABEL[kind]}): ${task.replace(/\s+/g, ' ').slice(0, 120)}`, 'system');
+  const roleTag = profession ? ` [${profession.codename}/${profession.id}]` : '';
+  store.log(parent.id, `Delegou a ${child.name}${roleTag} (${KIND_LABEL[kind]}): ${task.replace(/\s+/g, ' ').slice(0, 120)}`, 'system');
   store.log(child.id, `${child.name} recebeu uma tarefa de ${parent.name}`, 'system');
-  return `Subagente ${child.name} (${KIND_LABEL[kind]}, id ${child.id}) aberto no projeto ${project.name}${child.worktreeBranch ? `, branch ${child.worktreeBranch}` : ''}. Chame aguardar com esse id para receber a resposta final.`;
+  const extras = [
+    profession ? `profissão ${profession.label}` : '',
+    routingReason ? routingReason : '',
+    diet && diet !== 'off' ? `token-diet ${diet}` : '',
+  ].filter(Boolean);
+  return `Subagente ${child.name} (${KIND_LABEL[kind]}, id ${child.id}) aberto no projeto ${project.name}${child.worktreeBranch ? `, branch ${child.worktreeBranch}` : ''}${extras.length ? ` — ${extras.join('; ')}` : ''}. Chame aguardar com esse id para receber a resposta final.`;
 }
 
 function stateOf(child: Agent | undefined, d: Delegation): ChildState {
@@ -240,6 +323,8 @@ export function onDelegateStop(childId: string, payload: Record<string, unknown>
 /** As ferramentas do MCP do escritório: o texto que volta para o agente. */
 export async function delegationTool(agentId: string, tool: string, args: Record<string, unknown>): Promise<string> {
   switch (tool) {
+    case 'cotas':
+      return quotasReport(args);
     case 'delegar':
       return delegate(agentId, args);
     case 'aguardar':

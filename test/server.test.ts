@@ -1318,11 +1318,88 @@ describe('delegação entre provedores (MCP do escritório)', () => {
       { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'aguardar', arguments: {} } },
     ]);
     expect(i.result).toMatchObject({ protocolVersion: '2025-06-18', serverInfo: { name: 'ai-office' }, capabilities: { tools: {} } });
-    expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual(['delegar', 'aguardar', 'enviar']);
+    expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual(['cotas', 'delegar', 'aguardar', 'enviar']);
     // As descrições entram no contexto de toda sessão: pequenas.
     expect(JSON.stringify(list.result.tools).length).toBeLessThan(2000);
     expect(call.result).toEqual({ content: [{ type: 'text', text: 'Você não tem subagentes.' }] });
     const [, outside] = await mcp({}, [init, { jsonrpc: '2.0', id: 2, method: 'tools/list' }]);
     expect(outside.result.tools).toEqual([]);
+  });
+
+  it('cotas e roteamento automático com profissão Asgard (nome nórdico, worktree e bloqueio sob cota cheia)', async () => {
+    const { recordPlan, resetPlan } = await import('../server/plan.ts');
+    resetPlan();
+    try {
+      const room = await newRoom('asgard', true);
+      const master = await hire(room, { name: 'Odin' });
+      await waitStatus(master.id, 'idle');
+
+      // Sem cota estourada, cotas lista Claude disponível e recomenda Sindri.
+      const q = await tool(master.id, 'cotas', { profissao: 'sindri' });
+      expect(q.status).toBe(200);
+      expect(q.data.text).toContain('Claude Code (claude):');
+      expect(q.data.text).toContain('Recomendação para Sindri');
+
+      // Delegar com provedor: auto + profissao: backend abre "Sindri" em worktree e injeta skills Asgard.
+      const d1 = await tool(master.id, 'delegar', { provedor: 'auto', profissao: 'backend', tarefa: 'Criar parser.' });
+      expect(d1.status, JSON.stringify(d1.data)).toBe(200);
+      expect(d1.data.text).toContain('Subagente Sindri (Claude Code');
+      expect(d1.data.text).toContain('profissão Engenheiro Backend / Core');
+      expect(d1.data.text).toContain('token-diet on');
+      const sindri = await waitFor(() => [...store.agents.values()].find((a) => a.delegatedBy?.id === master.id && a.name === 'Sindri'), 5000, 'Sindri');
+      expect(sindri.worktreeBranch).toMatch(/^office\/sindri-/);
+      ws.send({ t: 'attach', id: sindri.id });
+      await waitOutput(sindri.id, 'contexto-inicial=# Tarefa delegada por Odin (Claude Code)');
+      await waitOutput(sindri.id, 'feito: [AI Office] Faça a tarefa que Odin delegou a você');
+
+      // Segundo worker backend na mesma sala vira "Sindri II".
+      const d2 = await tool(master.id, 'delegar', { provedor: 'auto', profissao: 'sindri', worktree: false, tarefa: 'Criar CLI.' });
+      expect(d2.status, JSON.stringify(d2.data)).toBe(200);
+      expect(d2.data.text).toContain('Subagente Sindri II (Claude Code');
+
+      // Profissão inválida dá erro claro.
+      expect((await tool(master.id, 'delegar', { provedor: 'auto', profissao: 'pirata', tarefa: 'x' })).data.error).toContain('desconhecida');
+
+      // Com o único provedor disponível acima do hard cap de 5h, o roteamento automático bloqueia.
+      recordPlan({ five_hour: { used_percentage: 95, resets_at: Math.floor((Date.now() + 20 * 60_000) / 1000) } });
+      const blocked = await tool(master.id, 'delegar', { provedor: 'auto', profissao: 'qa', tarefa: 'Testar fluxo.' });
+      expect(blocked.status).toBe(400);
+      expect(blocked.data.error).toContain('atingiram o limite de segurança');
+
+      // Consumo por profissão: o transcript da sessão de Sindri aparece em /api/uso mesmo depois de encerrado.
+      const dir = path.join(process.env.AI_OFFICE_CLAUDE_DIR!, 'projects', `-asgard-${Date.now()}`);
+      fs.mkdirSync(dir, { recursive: true });
+      const line = transcriptLine({ id: `sindri-${Date.now()}`, ts: new Date().toISOString(), cwd: sindri.cwd, input: 1500, output: 500 }).replace('"s1"', JSON.stringify(sindri.sessionId));
+      fs.writeFileSync(path.join(dir, 's.jsonl'), `${line}\n`);
+      await api('DELETE', `/api/agents/${sindri.id}`);
+      const uso = await api<UsageSummary>('GET', '/api/uso?ler=1');
+      const row = uso.data.byProfession?.find((p) => p.profession === 'backend');
+      expect(row).toMatchObject({ label: 'Sindri . Engenheiro Backend / Core', responses: 1 });
+      expect(row?.tokens.input).toBe(1500);
+      expect(row?.tokens.output).toBe(500);
+    } finally {
+      resetPlan();
+    }
+  });
+
+  it('quando o ai-memory está instalado na máquina, Claude Code recebe a ponte MCP e o protocolo de leitura/atualização', async () => {
+    const memData = process.env.AI_OFFICE_MEMORY_DATA!;
+    const memBin = process.env.AI_OFFICE_MEMORY_BIN!;
+    const tokenFile = path.join(memData, 'auth-tokens', 'default');
+    fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
+    fs.writeFileSync(tokenFile, 'tok-teste');
+    fs.mkdirSync(path.dirname(memBin), { recursive: true });
+    fs.writeFileSync(memBin, '#!/bin/sh\n');
+    try {
+      const room = await newRoom('com-memoria', true);
+      const a = await hire(room, { name: 'Odin' });
+      await waitStatus(a.id, 'idle');
+      await waitOutput(a.id, `mcp=ai-office:${a.id},ai-office-memory:-`);
+      await waitOutput(a.id, '## Memória compartilhada (ai-memory)');
+      await waitOutput(a.id, 'memory_write_page');
+    } finally {
+      fs.rmSync(tokenFile, { force: true });
+      fs.rmSync(memBin, { force: true });
+    }
   });
 });
