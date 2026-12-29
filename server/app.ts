@@ -34,13 +34,15 @@ import { pickFolder } from './picker.ts';
 import { parseModels } from '../shared/models.ts';
 import { ANTHROPIC_CURRENT_MODELS, GOOGLE_STANDARD_PRICES, OPENAI_STANDARD_PRICES, type Place, type Price, type UsageRecord, costOf, dayKey, priceFor, summarize, tokensOf } from '../shared/usage.ts';
 import { codexPlanUsage, customPrices, prices, receiveRecords, setPrice, usageRecords } from './usage.ts';
+import { mobileMemory, mobileReview } from './mobile.ts';
+import { quota } from './quota.ts';
 import { planUsage, recordPlan } from './plan.ts';
 import { startShellWatch } from './live.ts';
 import { officeVersion } from './version.ts';
 import { cachedSummaries, dayReport, startDayTracking, summarizeWithClaude } from './day.ts';
 import { projectDigest } from '../shared/day.ts';
 import { PARTY_MS } from '../shared/live.ts';
-import { answerRequest, dropRequest, openRequest, pendingRequests, requestEvents, setViewers, waitAnswer } from './permissions.ts';
+import { answerRequest, returnRequest, openRequest, pendingRequests, requestEvents, setViewers, waitAnswer } from './permissions.ts';
 import type { RequestAnswer } from '../shared/permissions.ts';
 import { detectProjects, draftSummary, insideRoot, newProject, projectOf } from './projects.ts';
 import { WorktreeError, mergeWorktree, openPr, removeWorktree, worktreeStatus } from './worktree.ts';
@@ -152,7 +154,7 @@ export async function buildApp(opts: { port?: number } = {}) {
     return r === 'gone' ? { gone: true } : r === 'wait' ? {} : { output: r };
   });
   app.delete<{ Params: { id: string } }>('/api/pedidos/:id', async (req) => {
-    dropRequest(req.params.id);
+    returnRequest(req.params.id);
     return { ok: true };
   });
   /** Sua resposta, pelo cartão do escritório. */
@@ -478,6 +480,29 @@ export async function buildApp(opts: { port?: number } = {}) {
   });
 
   // ---------- consumo de tokens ----------
+
+  app.get('/api/mobile/quotas', async () => {
+    await usageRecords();
+    const now = Date.now();
+    return { limits: [...quota('Claude Code', planUsage(), now), ...quota('Codex', codexPlanUsage(), now)] };
+  });
+
+  app.get<{ Params: { id: string } }>('/api/mobile/review/:id', async (req, reply) => {
+    const agent = store.agents.get(req.params.id);
+    if (!agent || agent.kind === 'shell') return reply.code(404).send({ error: 'Agente não encontrado' });
+    return mobileReview(agent);
+  });
+
+  app.get<{ Params: { id: string; pid: string } }>('/api/mobile/memory/:id/:pid', async (req, reply) => {
+    const room = store.rooms.get(req.params.id);
+    const project = room?.projects?.find(p => p.id === req.params.pid);
+    if (!project) return reply.code(404).send({ error: 'Projeto não encontrado' });
+    try {
+      return { pages: await mobileMemory(project.path) };
+    } catch {
+      return reply.code(503).send({ error: 'Memória indisponível' });
+    }
+  });
 
   /** Resumo do período (padrão: últimos 7 dias), por sala, projeto, modelo, dia e janela do plano. */
   app.get<{ Querystring: { from?: string; to?: string; ler?: string } }>('/api/uso', async (req) => {

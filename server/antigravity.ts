@@ -64,7 +64,8 @@ export function ensureAgyPlugin(configDir = ANTIGRAVITY_CONFIG_DIR): string {
     'ai-office': {
       SessionStart: [{ type: 'command', command: hookCommand('SessionStart'), timeout: 10 }],
       PreInvocation: [{ type: 'command', command: hookCommand('PreInvocation'), timeout: 5 }],
-      PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: hookCommand('PreToolUse'), timeout: 5 }] }],
+      // Só comandos: é deles que o escritório responde o pedido (server/agy-prompt.ts).
+      PreToolUse: [{ matcher: 'run_command', hooks: [{ type: 'command', command: hookCommand('PreToolUse'), timeout: 5 }] }],
       PostToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: hookCommand('PostToolUse'), timeout: 5 }] }],
       Stop: [{ type: 'command', command: hookCommand('Stop'), timeout: 10 }],
     },

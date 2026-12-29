@@ -8,6 +8,7 @@ import { codexMemory } from './memory.ts';
 import { CODEX_DIR, officeMcpServer } from './platform.ts';
 
 const hookScript = fileURLToPath(new URL('../hooks/office-hook.mjs', import.meta.url));
+const permissionScript = fileURLToPath(new URL('../hooks/office-permission.mjs', import.meta.url));
 const lifecycle = ['SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'PostToolUse', 'Stop'];
 
 export function codexArgs(agent: Agent, resume: boolean, model: string | undefined, instructionsFile: string): string[] {
@@ -16,14 +17,17 @@ export function codexArgs(agent: Agent, resume: boolean, model: string | undefin
   if (model) args.push('--model', model);
   const config = (key: string, value: unknown) => args.push('-c', `${key}=${JSON.stringify(value)}`);
   config('developer_instructions', `Leia as instruções da sua sala em ${instructionsFile}.`);
-  const command = process.platform === 'win32'
-    ? `"${process.execPath}" "${hookScript}"`
-    : [process.execPath, hookScript].map((part) => "'" + part.replaceAll("'", "'\\''") + "'").join(' ');
+  const run = (script: string) => process.platform === 'win32'
+    ? `"${process.execPath}" "${script}"`
+    : [process.execPath, script].map((part) => "'" + part.replaceAll("'", "'\\''") + "'").join(' ');
   for (const event of lifecycle) {
     // As chaves do TOML são fixas. JSON serve para escapar o valor da string.
     // Stop e SessionStart esperam a decisão do escritório (o dossiê pode levar alguns segundos).
-    const timeout = event === 'Stop' || event === 'SessionStart' ? 10 : 5;
-    args.push('-c', `hooks.${event}=[{hooks=[{type="command",command=${JSON.stringify(`${command} ${event}`)},timeout=${timeout}}]}]`);
+    // O PermissionRequest espera a sua resposta no escritório, até 30 minutos.
+    const asks = event === 'PermissionRequest';
+    const timeout = asks ? 1860 : event === 'Stop' || event === 'SessionStart' ? 10 : 5;
+    const command = asks ? run(permissionScript) : `${run(hookScript)} ${event}`;
+    args.push('-c', `hooks.${event}=[{hooks=[{type="command",command=${JSON.stringify(command)},timeout=${timeout}}]}]`);
   }
   // O MCP do escritório (delegar a subagentes). O Codex não repassa o ambiente aos MCPs: as variáveis vão explícitas.
   const office = officeMcpServer(agent.id);

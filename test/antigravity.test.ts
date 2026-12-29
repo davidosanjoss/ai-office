@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -140,7 +141,9 @@ describe('Antigravity: argumentos, ambiente e plugin', () => {
     expect(JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8'))).toMatchObject({ name: 'ai-office', version: '1.0.0' });
     const hooks = JSON.parse(fs.readFileSync(path.join(dir, 'hooks.json'), 'utf8'));
     expect(hooks['ai-office'].SessionStart[0].command).toContain('SessionStart antigravity');
-    expect(hooks['ai-office'].PreToolUse[0].matcher).toBe('*');
+    // Só comandos: responder "ask" para as outras ferramentas poderia criar perguntas que não existiam.
+    expect(hooks['ai-office'].PreToolUse[0].matcher).toBe('run_command');
+    expect(hooks['ai-office'].PostToolUse[0].matcher).toBe('*');
     expect(Object.keys(mcpOf())).toEqual(['ai-office']);
     expect(mcpOf()['ai-office'].args[0]).toMatch(/office-mcp\.mjs$/);
 
@@ -166,13 +169,23 @@ describe('Antigravity: argumentos, ambiente e plugin', () => {
   });
 });
 
+describe('Antigravity: resposta do hook antes de um comando', () => {
+  it('regressão: nunca responde {} no PreToolUse, que bloqueava ou aprovava a ferramenta conforme a versão do agy', () => {
+    const run = (event: string, url?: string) =>
+      spawnSync(process.execPath, [path.resolve('hooks/office-hook.mjs'), event, 'antigravity'], { input: '{}', encoding: 'utf8', env: { ...process.env, AI_OFFICE_URL: url ?? '' } }).stdout;
+    expect(run('PreToolUse')).toBe('{"decision":"ask"}'); // fora do escritório
+    expect(run('PreToolUse', 'http://127.0.0.1:1')).toBe('{"decision":"ask"}'); // escritório fora do ar
+    expect(run('PostToolUse')).toBe('{}');
+  });
+});
+
 describe('Antigravity: hooks de ciclo de vida e injeção de contexto', () => {
   beforeEach(() => {
     store.agents.clear();
     store.activity.length = 0;
   });
 
-  it('SessionStart grava conversationId e injeta o contexto da sala; PreInvocation, PreToolUse e Stop atualizam o estado', () => {
+  it('SessionStart grava conversationId e injeta o contexto da sala; PreInvocation, PostToolUse e Stop atualizam o estado', () => {
     const a: Agent = {
       id: 'agy1',
       kind: 'antigravity',
@@ -203,10 +216,10 @@ describe('Antigravity: hooks de ciclo de vida e injeção de contexto', () => {
     expect(store.agents.get(a.id)).toMatchObject({ status: 'working', activity: 'Pensando…' });
     expect(store.activity.filter((e) => e.kind === 'prompt')).toHaveLength(1);
 
-    // PreToolUse usa payload.toolCall (camelCase do Antigravity).
+    // PostToolUse usa payload.toolCall (camelCase do Antigravity).
     expect(
       handleHook({
-        event: 'PreToolUse',
+        event: 'PostToolUse',
         agentId: a.id,
         payload: { conversationId: convId, toolCall: { id: 't1', name: 'edit_file', args: { Path: '/proj/app/src/index.ts' } } },
       }),

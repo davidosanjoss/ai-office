@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// Hook PermissionRequest das sessões do escritório: mostra o pedido (permissão ou pergunta) no
-// escritório e espera a sua resposta lá. Enquanto isso, o terminal continua perguntando: vale o
-// que for respondido primeiro. Sem escritório aberto, sem resposta em 5 minutos ou com qualquer
+// Hook PermissionRequest das sessões do escritório (Claude Code e Codex): mostra o pedido (permissão ou pergunta) no
+// escritório e espera a sua resposta lá. No Claude Code, o terminal continua perguntando enquanto
+// isso, e vale o que for respondido primeiro; o Codex só pergunta no terminal depois que o hook
+// sai ("Responder no terminal"). Sem escritório aberto, sem resposta em 30 minutos ou com qualquer
 // erro, sai sem dizer nada, e o pedido segue pelo terminal como sempre.
 
 const url = process.env.AI_OFFICE_URL;
 const agentId = process.env.AI_OFFICE_AGENT_ID;
-const LIMIT_MS = Number(process.env.AI_OFFICE_PERMISSION_TIMEOUT ?? 300) * 1000;
+const LIMIT_MS = Number(process.env.AI_OFFICE_PERMISSION_TIMEOUT ?? 1800) * 1000;
 
 let input = '';
 process.stdin.setEncoding('utf8');

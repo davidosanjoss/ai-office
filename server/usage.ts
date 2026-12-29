@@ -12,6 +12,7 @@ import { DEFAULT_PRICES, type PlanUsage, type Price, type UsageRecord, parseReco
 import { ANTIGRAVITY_DIR, CLAUDE_DIR, CODEX_DIR, DATA_DIR } from './platform.ts';
 import { antigravitySessionId, antigravityUsageLine, antigravityWorkspaces } from './antigravity.ts';
 import { codexLimitsLine, codexUsageLine, type CodexUsageState } from './codex.ts';
+import { quota } from './quota.ts';
 import { store } from './store.ts';
 
 const USAGE_DIR = path.join(DATA_DIR, 'uso');
@@ -63,6 +64,7 @@ export async function usageRecords(force = false): Promise<UsageRecord[]> {
 async function scan(idx: Index) {
   const known = new Set(idx.records.map((r) => `${r.source}\u0000${r.id}`));
   let added = 0;
+  let codexChanged = false;
   const push = (r: UsageRecord | undefined) => {
     if (!r) return;
     const k = `${r.source}\u0000${r.id}`;
@@ -74,14 +76,17 @@ async function scan(idx: Index) {
   for (const file of jsonlFiles(path.join(CLAUDE_DIR, 'projects'))) await readNew(idx, file, (line) => push(claudeRecord(line)));
   for (const dir of ['sessions', 'archived_sessions']) {
     for (const file of jsonlFiles(path.join(CODEX_DIR, dir))) {
+      const offset = idx.files[file]?.offset ?? 0;
       await readNew(idx, file, (line, state) => {
         push(codexUsageLine(line, state.codex ??= {}));
         const limits = codexLimitsLine(line);
         if (limits && (!idx.codexPlan || limits.updatedAt >= idx.codexPlan.updatedAt)) {
           idx.codexPlan = limits;
+          quota('Codex', limits, Date.now());
           added++;
         }
       });
+      if ((idx.files[file]?.offset ?? 0) !== offset) codexChanged = true;
     }
   }
   const agyAgentCwds: [string, string][] = [];
@@ -113,9 +118,11 @@ async function scan(idx: Index) {
       } catch {}
     });
   }
-  if (added || !fs.existsSync(INDEX_FILE)) {
+  if (added || codexChanged || !fs.existsSync(INDEX_FILE)) {
     fs.mkdirSync(USAGE_DIR, { recursive: true });
-    fs.writeFileSync(INDEX_FILE, JSON.stringify(idx));
+    const tmp = INDEX_FILE + "." + process.pid + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(idx));
+    fs.renameSync(tmp, INDEX_FILE);
   }
 }
 

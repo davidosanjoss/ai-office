@@ -98,7 +98,9 @@ Se você usar o comando `ai-memory` direto no terminal (`ai-memory status`, `ai-
 
 ### Responder pedidos pelo escritório
 
-Quando um agente pede permissão ("posso rodar `npm test`?") ou faz uma pergunta, aparece um cartão em cima do terminal dele, no computador ou no celular: **Permitir**, **Permitir e não perguntar de novo** (com a regra que o Claude Code sugeriu), **Negar…** (com um motivo, que vai para o agente, e a opção de interrompê-lo) ou **Responder no terminal**. Nas perguntas, você escolhe as opções ou escreve outra resposta. O terminal continua perguntando ao mesmo tempo, e vale o que for respondido primeiro. Funciona por um hook `PermissionRequest` só nas sessões do escritório; sem nenhuma página do escritório aberta, ou sem resposta em 5 minutos, o pedido fica só no terminal.
+Quando um agente pede permissão ("posso rodar `npm test`?") ou faz uma pergunta, aparece um cartão em cima do terminal dele, no computador ou no celular: **Permitir**, **Permitir e não perguntar de novo** (com a regra que o Claude Code sugeriu), **Negar…** (com um motivo, que vai para o agente, e a opção de interrompê-lo) ou **Responder no terminal**. Nas perguntas, você escolhe as opções ou escreve outra resposta. O terminal continua perguntando ao mesmo tempo, e vale o que for respondido primeiro. Funciona por um hook `PermissionRequest` só nas sessões do escritório; sem nenhuma página do escritório aberta, ou sem resposta em 30 minutos, o pedido fica só no terminal.
+
+Os pedidos do **Codex** e os comandos do **Antigravity** também aparecem no cartão, para permitir ou negar só aquela vez. O Codex só pergunta no terminal depois de **Responder no terminal** (ou do prazo) e, quando os hooks mudam, pede uma vez para você confiar neles (`/hooks`). O Antigravity não avisa que vai perguntar: o escritório reconhece a pergunta na tela do terminal, confere com o comando exato que o hook informou e responde com a tecla da opção. Outras permissões dele (editar fora da pasta, abrir uma página) continuam só no terminal.
 
 ### Meu dia, relatório e detalhes do agente
 
