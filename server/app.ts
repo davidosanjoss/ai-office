@@ -40,7 +40,7 @@ import { officeVersion } from './version.ts';
 import { cachedSummaries, dayReport, startDayTracking, summarizeWithClaude } from './day.ts';
 import { projectDigest } from '../shared/day.ts';
 import { PARTY_MS } from '../shared/live.ts';
-import { answerRequest, dropRequest, openRequest, pendingRequests, requestEvents, setViewers, waitAnswer } from './permissions.ts';
+import { answerRequest, returnRequest, openRequest, pendingRequests, requestEvents, setViewers, waitAnswer } from './permissions.ts';
 import type { RequestAnswer } from '../shared/permissions.ts';
 import { detectProjects, draftSummary, insideRoot, newProject, projectOf } from './projects.ts';
 import { WorktreeError, mergeWorktree, openPr, removeWorktree, worktreeStatus } from './worktree.ts';
@@ -152,7 +152,7 @@ export async function buildApp(opts: { port?: number } = {}) {
     return r === 'gone' ? { gone: true } : r === 'wait' ? {} : { output: r };
   });
   app.delete<{ Params: { id: string } }>('/api/pedidos/:id', async (req) => {
-    dropRequest(req.params.id);
+    returnRequest(req.params.id);
     return { ok: true };
   });
   /** Sua resposta, pelo cartão do escritório. */

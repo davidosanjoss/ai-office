@@ -1,5 +1,5 @@
-// Pedidos dos agentes respondidos pelo escritório: permissões ("posso rodar npm test?") e as
-// perguntas do Claude (AskUserQuestion). O hook PermissionRequest (hooks/office-permission.mjs)
+// Pedidos dos agentes respondidos pelo escritório: permissões ("posso rodar npm test?") do
+// Claude, do Codex e do Antigravity, e as perguntas do Claude (AskUserQuestion). O hook PermissionRequest (hooks/office-permission.mjs)
 // segura o pedido enquanto o escritório decide; vale o que for respondido primeiro, aqui ou no
 // terminal. Usado pelo servidor (que guarda e decide) e pela interface (que mostra o cartão).
 
@@ -29,6 +29,8 @@ export interface PendingRequest {
   suggestions: PermissionSuggestion[];
   /** Só nas perguntas. */
   questions?: Question[];
+  /** O que a CLI do agente não aceita: o cartão não oferece, e a resposta vai sem. */
+  without?: ('reason' | 'interrupt')[];
   createdAt: number;
 }
 
@@ -54,8 +56,8 @@ export function requestFrom(id: string, agentId: string, payload: Record<string,
 export function hookOutput(req: PendingRequest, answer: RequestAnswer): object {
   if (answer.behavior === 'deny') {
     const decision: Record<string, unknown> = { behavior: 'deny' };
-    if (answer.message?.trim()) decision.message = answer.message.trim();
-    if (answer.interrupt) decision.interrupt = true;
+    if (answer.message?.trim() && !req.without?.includes('reason')) decision.message = answer.message.trim();
+    if (answer.interrupt && !req.without?.includes('interrupt')) decision.interrupt = true;
     return { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision } };
   }
   const decision: Record<string, unknown> = { behavior: 'allow' };
@@ -70,7 +72,7 @@ export function hookOutput(req: PendingRequest, answer: RequestAnswer): object {
 export function requestSummary(req: PendingRequest): string {
   const i = req.toolInput as Record<string, any>;
   if (req.kind === 'question') return `Pergunta: ${req.questions?.[0]?.question ?? ''}${(req.questions?.length ?? 0) > 1 ? ` (+${req.questions!.length - 1})` : ''}`;
-  if (req.toolName === 'Bash' || req.toolName === 'PowerShell') return `${req.toolName}: ${String(i.command ?? '').slice(0, 200)}`;
+  if (['Bash', 'PowerShell', 'run_command'].includes(req.toolName)) return `${req.toolName === 'run_command' ? 'Comando' : req.toolName}: ${String(i.command ?? '').slice(0, 200)}`;
   if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(req.toolName)) return `${req.toolName === 'Write' ? 'Criar' : 'Editar'} ${String(i.file_path ?? i.notebook_path ?? '')}`;
   if (req.toolName === 'WebFetch') return `Abrir ${String(i.url ?? '')}`;
   if (req.toolName === 'ExitPlanMode') return 'Aprovar o plano';

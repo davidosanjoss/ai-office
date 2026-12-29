@@ -8,6 +8,7 @@ import { findTranscript } from './discover.ts';
 import { addWorktree } from './git.ts';
 import { modelLaunch, modelsForAgent, modelsLabel } from '../shared/models.ts';
 import { agySessionSettings, agyUserStatusLine, antigravityArgs, ensureAgyPlugin, setAgyPrompt } from './antigravity.ts';
+import { feedAgy, forgetAgy, resizeAgy, watchAgy } from './agy-prompt.ts';
 import { codexArgs, setCodexPrompt } from './codex.ts';
 import { agyHasMemory, claudeWiring, codexMemory } from './memory.ts';
 import { nowText, projectOf, roomContext } from './projects.ts';
@@ -20,6 +21,8 @@ import { buildDossier, contextInfo, setPendingDossier } from './context.ts';
 const HOOK_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'office-hook.mjs');
 const PERMISSION_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'office-permission.mjs');
 const STATUSLINE_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'office-statusline.mjs');
+/** Um pouco mais que a espera do office-permission.mjs (30 min), para ele sair sozinho. */
+export const PERMISSION_TIMEOUT_S = 1860;
 export const SETTINGS_FILE = path.join(DATA_DIR, 'claude-hooks.json');
 const SCROLLBACK_LIMIT = 400_000;
 /** Saiu com erro em menos tempo que isso: falhou ao iniciar, e a mensagem vai para a atividade. */
@@ -58,7 +61,7 @@ function hookSettings() {
   // houver, continua aparecendo: o script a roda com o mesmo JSON (AI_OFFICE_STATUSLINE).
   const statusLine = { type: 'command', command: `"${process.execPath}" "${STATUSLINE_SCRIPT}"` };
   // Pedidos de permissão e perguntas também aparecem no escritório (o hook espera a sua resposta lá).
-  hooks.PermissionRequest = [{ matcher: '', hooks: [{ type: 'command', command: `"${process.execPath}" "${PERMISSION_SCRIPT}"`, timeout: 600 }] }];
+  hooks.PermissionRequest = [{ matcher: '', hooks: [{ type: 'command', command: `"${process.execPath}" "${PERMISSION_SCRIPT}"`, timeout: PERMISSION_TIMEOUT_S }] }];
   // Esperar um subagente só lê: não precisa de aprovação a cada vez. Delegar e enviar pedem.
   return { hooks, statusLine, permissions: { allow: ['mcp__ai-office__aguardar'] } };
 }
@@ -404,6 +407,7 @@ function spawn(agent: Agent, resume: boolean) {
   });
 
   running.set(agent.id, proc);
+  if (isAgy) watchAgy(agent.id, 120, 32, (data) => proc.write(data));
   const startedAt = Date.now();
   let output = '';
 
@@ -412,10 +416,14 @@ function spawn(agent: Agent, resume: boolean) {
     if (output.length < 20_000) output += data;
     appendScrollback(agent.id, data);
     store.output(agent.id, data);
+    if (isAgy && running.get(agent.id) === proc) feedAgy(agent.id, data);
   });
 
   proc.onExit(({ exitCode }) => {
-    if (running.get(agent.id) === proc) running.delete(agent.id);
+    if (running.get(agent.id) === proc) {
+      running.delete(agent.id);
+      if (isAgy) forgetAgy(agent.id);
+    }
     agentMovedOn(agent.id);
     forgetShells(agent.id);
     if (!store.agents.has(agent.id)) return;
@@ -509,6 +517,7 @@ export function resize(id: string, cols: number, rows: number) {
   if (!proc || cols < 2 || rows < 2) return;
   try {
     proc.resize(Math.floor(cols), Math.floor(rows));
+    resizeAgy(id, Math.floor(cols), Math.floor(rows));
   } catch {}
 }
 

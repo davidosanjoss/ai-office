@@ -679,7 +679,7 @@ function renderRequestCard() {
   const always = req.kind === 'permission' ? alwaysLabel(req) : undefined;
   card.innerHTML = `
     <header><span class="req-hand">✋</span> <b>${esc(agent?.name ?? 'Agente')}</b> ${req.kind === 'question' ? 'tem uma pergunta' : 'pede permissão'}
-      <small class="muted">também dá para responder no terminal; vale o que vier primeiro</small></header>
+      <small class="muted">${agent?.kind === 'codex' ? 'para responder no terminal, use o botão abaixo' : 'também dá para responder no terminal; vale o que vier primeiro'}</small></header>
     ${detail}
     <div class="req-actions">
       <button class="btn small" data-act="allow">${req.kind === 'question' ? 'Responder' : 'Permitir'}</button>
@@ -688,8 +688,8 @@ function renderRequestCard() {
       <button class="btn small ghost" data-act="terminal" title="Tira o pedido do escritório; ele continua no terminal">Responder no terminal</button>
     </div>
     <div class="req-deny" hidden>
-      <input class="req-reason" placeholder="Por quê? (opcional: vai para o agente)" />
-      <label class="check"><input type="checkbox" class="req-interrupt" /> <span>Interromper o agente</span></label>
+      <input class="req-reason" placeholder="Por quê? (opcional: vai para o agente)" ${req.without?.includes('reason') ? 'hidden' : ''} />
+      <label class="check" ${req.without?.includes('interrupt') ? 'hidden' : ''}><input type="checkbox" class="req-interrupt" /> <span>Interromper o agente</span></label>
       <button class="btn small danger" data-act="deny-send">Negar</button>
     </div>
     <p class="error" hidden></p>`;

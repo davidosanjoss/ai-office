@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { isAgyConversationId, readAgyPrompt, rememberAgySession } from './antigravity.ts';
 import { onSessionStart, onStop } from './incidents.ts';
+import { agyCommand, agyCommandDone } from './agy-prompt.ts';
 import { agentMovedOn } from './permissions.ts';
 import { onPostToolUse } from './live.ts';
 import { store } from './store.ts';
@@ -44,15 +45,17 @@ export function handleHook({ event, agentId, payload }: HookBody): object | unde
       }
       return parts.length ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: parts.join('\n\n') } } : undefined;
     }
-    if (event === 'PermissionRequest') {
-      store.patchAgent(id, { status: 'waiting', activity: 'Aguardando aprovação no terminal', attentionAt: Date.now() });
-      return;
-    }
   }
   if (agent.kind === 'antigravity') {
     const convId = isAgyConversationId(payload.conversationId) ? payload.conversationId : undefined;
     if (convId) rememberAgySession(convId, typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : agent.cwd);
-    if (['PostToolUse', 'PreInvocation', 'Stop'].includes(event)) agentMovedOn(id);
+    // Os pedidos dele acompanham a tela do terminal (agy-prompt.ts), não os eventos.
+    const callId = String(payload.toolCall?.id ?? '');
+    if (event === 'PostToolUse') agyCommandDone(id, callId);
+    if (event === 'Stop') {
+      agyCommandDone(id);
+      agentMovedOn(id);
+    }
     switch (event) {
       case 'SessionStart': {
         store.patchAgent(id, { ...(convId ? { sessionId: convId } : {}), status: 'idle', activity: 'Pronto para trabalhar' });
@@ -77,9 +80,15 @@ export function handleHook({ event, agentId, payload }: HookBody): object | unde
         }
         return {};
       }
-      case 'PreToolUse': {
+      // Os comandos aparecem ao começar; as outras ferramentas, ao terminar.
+      case 'PreToolUse':
+      case 'PostToolUse': {
         const toolName = String(payload.toolCall?.name ?? payload.tool_name ?? '');
         const toolInput = (payload.toolCall?.args ?? payload.tool_input ?? {}) as Record<string, any>;
+        if (event === 'PostToolUse' && toolName === 'run_command') {
+          if (agent.status === 'waiting') store.patchAgent(id, { status: 'working', attentionAt: undefined });
+          return {};
+        }
         const text = describeTool(toolName, toolInput);
         const isTask = toolName === 'invoke_subagent' || toolName === 'Task' || toolName === 'Agent';
         store.patchAgent(id, {
@@ -91,11 +100,12 @@ export function handleHook({ event, agentId, payload }: HookBody): object | unde
           ...(isTask ? { helpers: [...(agent.helpers ?? []), String(toolInput.Role ?? toolInput.description ?? toolInput.TypeName ?? 'ajudante').slice(0, 80)].slice(-10) } : {}),
         });
         store.log(id, text, 'tool');
+        if (event === 'PreToolUse') {
+          agyCommand(id, callId, toolInput);
+          return {}; // o office-hook.mjs responde "ask": a decisão continua com o Antigravity
+        }
         return {};
       }
-      case 'PostToolUse':
-        if (agent.status === 'waiting') store.patchAgent(id, { status: 'working', attentionAt: undefined });
-        return {};
       case 'Stop': {
         // Contexto grande com o cache quente: antes de parar, o agente registra o que importa. Só
         // no fim normal do pedido (não quando foi cancelado, deu erro ou bateu um limite).

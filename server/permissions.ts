@@ -10,6 +10,8 @@ import { store } from './store.ts';
 
 const pending = new Map<string, PendingRequest>();
 const answers = new Map<string, object>();
+/** Pedidos sem hook esperando (Antigravity): quem abriu entrega a resposta e sabe quando você o tirou daqui. */
+const handlers = new Map<string, { reply: (answer: RequestAnswer) => boolean; toTerminal?: () => void }>();
 /** Avisa a interface quando a lista muda. */
 export const requestEvents = new EventEmitter();
 requestEvents.setMaxListeners(0);
@@ -29,10 +31,25 @@ function changed() {
 }
 
 /** O hook chegou: guarda o pedido e marca o agente como esperando você. undefined = siga pelo terminal. */
-export function openRequest(agentId: string | undefined, payload: Record<string, unknown>): PendingRequest | undefined {
+export function openRequest(
+  agentId: string | undefined,
+  payload: Record<string, unknown>,
+  reply?: (answer: RequestAnswer) => boolean,
+  toTerminal?: () => void,
+): PendingRequest | undefined {
   const agent = agentId ? store.agents.get(agentId) : undefined;
-  if (!agent || viewers === 0) return undefined;
+  if (!agent) return undefined;
+  if (viewers === 0) {
+    // O Claude avisa de novo pelo Notification; os outros só avisam aqui.
+    if (agent.kind === 'codex') store.patchAgent(agent.id, { status: 'waiting', activity: 'Aguardando aprovação no terminal', attentionAt: Date.now() });
+    return undefined;
+  }
   const req = requestFrom(randomUUID().slice(0, 8), agent.id, payload, Date.now());
+  // O Codex recusa o pedido inteiro se a resposta trouxer regras novas ou interrupção, e o menu do
+  // Antigravity não leva motivo.
+  if (agent.kind === 'codex') Object.assign(req, { suggestions: [], without: ['interrupt'] });
+  if (agent.kind === 'antigravity') Object.assign(req, { suggestions: [], without: ['reason', 'interrupt'] });
+  if (reply) handlers.set(req.id, { reply, toTerminal });
   pending.set(req.id, req);
   store.patchAgent(agent.id, { status: 'waiting', activity: requestSummary(req), attentionAt: Date.now() });
   store.log(agent.id, `✋ ${requestSummary(req)}`, 'waiting');
@@ -44,8 +61,11 @@ export function openRequest(agentId: string | undefined, payload: Record<string,
 export function answerRequest(id: string, answer: RequestAnswer): boolean {
   const req = pending.get(id);
   if (!req) return false;
+  const handler = handlers.get(id);
+  if (handler && !handler.reply(answer)) return false;
+  handlers.delete(id);
   pending.delete(id);
-  answers.set(id, hookOutput(req, answer));
+  if (!handler) answers.set(id, hookOutput(req, answer));
   const name = store.agents.get(req.agentId)?.name ?? 'agente';
   store.log(req.agentId, answer.behavior === 'allow' ? `✔ Você permitiu pelo escritório: ${requestSummary(req)}` : `✖ Você negou pelo escritório: ${requestSummary(req)}`, 'system');
   if (store.agents.get(req.agentId)?.status === 'waiting') store.patchAgent(req.agentId, { status: 'working', activity: answer.behavior === 'allow' ? 'Continuando…' : `${name} recebeu o não`, attentionAt: undefined });
@@ -82,9 +102,20 @@ export function waitAnswer(id: string, ms: number): Promise<object | 'gone' | 'w
   });
 }
 
+export function hasRequest(id: string): boolean {
+  return pending.has(id);
+}
+
+/** "Responder no terminal": você tirou o pedido do escritório. */
+export function returnRequest(id: string) {
+  handlers.get(id)?.toTerminal?.();
+  dropRequest(id);
+}
+
 /** O hook desistiu (tempo esgotado) ou o agente seguiu adiante: o cartão some. */
 export function dropRequest(id: string) {
   if (!pending.delete(id)) return;
+  handlers.delete(id);
   requestEvents.emit(`gone:${id}`);
   changed();
 }
