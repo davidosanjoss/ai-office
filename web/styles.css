@@ -2239,6 +2239,18 @@ body.dir-hidden #directory {
 .agent-mode label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; cursor: pointer; }
 #agent-master-opts { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-2); }
 #agent-master-opts[hidden] { display: none; }
+
+/* Diálogo de Skills unificadas (Claude, Codex e Antigravity). */
+#dlg-skills { width: min(680px, 94vw); }
+.skills-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0 10px; font-size: 12px; }
+#skills-list { display: flex; flex-direction: column; gap: 8px; max-height: 52vh; overflow-y: auto; padding-right: 2px; }
+.skill-pack { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; background: var(--bg-2); }
+.skill-pack-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.skill-pack p { margin: 4px 0 6px; font-size: 11px; }
+.skill-pack-meta { display: flex; flex-wrap: wrap; gap: 6px; }
+.sk-scope { font-size: 10px; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); }
+.sk-pill { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--panel); color: var(--muted); }
+.sk-pill.ok { color: var(--idle); }
 .provider .meter { display: block; height: 6px; border-radius: 3px; background: var(--bg-2); overflow: hidden; margin: 2px 0; }
 .provider .meter i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
 

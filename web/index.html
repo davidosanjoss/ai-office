@@ -19,6 +19,7 @@
       <button id="btn-usage" class="btn ghost" title="Consumo de tokens por sala e projeto">📊<span class="lbl"> Consumo</span></button>
       <button id="btn-memory" class="memory off" title="Memória dos agentes (ai-memory)">Memória</button>
       <button id="btn-obsidian" class="memory off" title="Obsidian: espelho da memória num vault, e as suas notas de volta para o ai-memory">Obsidian</button>
+      <button id="btn-skills" class="btn ghost" title="Skills curadas instaladas em Claude Code, Codex e Antigravity">🧩<span class="lbl"> Skills</span></button>
       <div class="spacer"></div>
       <button id="btn-grid" class="btn ghost" aria-pressed="false" title="Multi-telas: até 4 salas lado a lado, uma tela para cada, sem o escritório no fundo. Clique num agente na lista para abrir; 📌 fixa a tela.">▦<span class="lbl"> Multi-telas</span></button>
       <label class="toggle" title="Quando um agente termina ou pede aprovação, abre o terminal dele assim que você parar de digitar">
@@ -303,6 +304,7 @@
           <div class="orch-actions">
             <button id="orch-audit-bloat" type="button" class="btn small ghost" title="Pede ao Mestre para rodar /ponytail-audit no projeto">Auditar bloat</button>
             <button id="orch-audit-tokens" type="button" class="btn small ghost" title="Pede ao Mestre para rodar auditoria de tokens (KasperChenGH/token-diet)">Auditar tokens</button>
+            <button id="orch-open-skills" type="button" class="btn small ghost" title="Gerenciar skills curadas nos 3 provedores">🧩 Skills</button>
           </div>
         </section>
         <p id="room-usage" class="room-usage" hidden></p>
@@ -545,6 +547,23 @@
         <menu>
           <button type="button" id="obs-save" class="btn">Salvar</button>
           <button type="button" id="obs-sync" class="btn ghost">Sincronizar agora</button>
+          <button value="cancel" class="btn ghost">Fechar</button>
+        </menu>
+      </form>
+    </dialog>
+
+    <dialog id="dlg-skills">
+      <form method="dialog">
+        <h2>🧩 Skills (Claude · Codex · Antigravity)</h2>
+        <p class="muted">Base curada do Modo Orquestrado (Asgard). Skills globais sincronizam entre os 3 provedores via <code>~/.agents/skills/</code>; pacotes por projeto entram só no repositório selecionado.</p>
+        <div class="skills-head">
+          <span id="skills-summary" class="muted"></span>
+          <button type="button" id="skills-sync" class="btn small">Sincronizar os 3 provedores</button>
+        </div>
+        <div id="skills-list"></div>
+        <p id="skills-msg" class="muted" hidden></p>
+        <p class="error" hidden></p>
+        <menu>
           <button value="cancel" class="btn ghost">Fechar</button>
         </menu>
       </form>

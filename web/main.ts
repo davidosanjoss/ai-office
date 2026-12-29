@@ -6,7 +6,8 @@ import { type PendingRequest, alwaysLabel, requestSummary } from '../shared/perm
 import { MODEL_GROUPS, modelsLabel } from '../shared/models.ts';
 import { CONTEXT_LIMIT } from '../shared/context.ts';
 import { DEFAULT_REVIEW_POLICY, type ReviewPolicy } from '../shared/orchestration.ts';
-import { professionDisplay } from '../shared/professions.ts';
+import { PROFESSIONS, professionDisplay } from '../shared/professions.ts';
+import type { SkillsOverview } from '../shared/skills.ts';
 import { FLOOR_COLORS, type Cell } from '../shared/building.ts';
 import { countChanges, parseDiff, renderDiff } from './diff.ts';
 import { Explorer, type ExplorerTarget } from './files.ts';
@@ -708,6 +709,102 @@ $('#orch-audit-bloat').addEventListener('click', () =>
 $('#orch-audit-tokens').addEventListener('click', () =>
   sendAuditToMaster('Rode a auditoria de eficiência de tokens com `npx --yes github:KasperChenGH/token-diet review --dir .` e resuma as melhorias.'),
 );
+$('#orch-open-skills').addEventListener('click', () => void openSkillsDialog());
+$('#btn-skills').addEventListener('click', () => void openSkillsDialog());
+
+const dlgSkills = $<HTMLDialogElement>('#dlg-skills');
+
+function selectedProjectId(): string | undefined {
+  const room = state.rooms.find((r) => r.id === selectedRoom);
+  if (!room) return undefined;
+  const agent = state.agents.find((a) => a.id === selectedAgent);
+  return ((agent?.kind !== 'shell' ? logic.agentProject(room, agent) : undefined) ?? logic.roomProject(room, roomProjectSel.get(room.id)))?.id;
+}
+
+function renderSkillsOverview(ov: SkillsOverview) {
+  const esc = (t: string) => t.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+  const t = ov.totals;
+  $('#skills-summary').textContent = `Global: Claude ${t.claude}/${t.expectedGlobal} · Codex ${t.codex}/${t.expectedGlobal} · Antigravity ${t.antigravity}/${t.expectedGlobal}`;
+  $('#skills-list').innerHTML = ov.packs
+    .map((p) => {
+      const gods = p.professions.map((id) => PROFESSIONS[id].codename).join(', ');
+      const ok = p.missing.length === 0;
+      const scopeTag = p.defaultScope === 'project' ? 'Por projeto' : 'Global';
+      const badge = (label: string, n: number) => `<span class="sk-pill${n === p.total ? ' ok' : ''}">${label} ${n}/${p.total}</span>`;
+      const btnLabel = ok ? 'Atualizar' : p.defaultScope === 'project' ? 'Instalar no projeto' : 'Instalar nos 3';
+      return `<div class="skill-pack" data-pack="${esc(p.id)}" data-scope="${p.defaultScope}">
+        <div class="skill-pack-top">
+          <div><b>${esc(p.name)}</b> <span class="sk-scope">${scopeTag}</span> <small class="muted">${esc(gods)}</small></div>
+          <button type="button" class="btn small${ok ? ' ghost' : ''}" data-install="${esc(p.id)}">${btnLabel}</button>
+        </div>
+        <p class="muted">${esc(p.summary)}</p>
+        <div class="skill-pack-meta">${badge('Claude', p.installed.claude)}${badge('Codex', p.installed.codex)}${badge('Antigravity', p.installed.antigravity)}</div>
+      </div>`;
+    })
+    .join('');
+}
+
+async function openSkillsDialog() {
+  const errEl = dlgSkills.querySelector<HTMLElement>('.error')!;
+  const msgEl = $('#skills-msg');
+  errEl.hidden = true;
+  msgEl.hidden = true;
+  $('#skills-summary').textContent = 'Verificando skills…';
+  $('#skills-list').innerHTML = '';
+  dlgSkills.showModal();
+  try {
+    const pid = selectedProjectId();
+    const ov = (await api('GET', pid ? `/api/skills?projectId=${encodeURIComponent(pid)}` : '/api/skills')) as SkillsOverview;
+    renderSkillsOverview(ov);
+  } catch (err) {
+    errEl.textContent = (err as Error).message;
+    errEl.hidden = false;
+  }
+}
+
+$('#skills-sync').addEventListener('click', async () => {
+  const btn = $<HTMLButtonElement>('#skills-sync');
+  const errEl = dlgSkills.querySelector<HTMLElement>('.error')!;
+  const msgEl = $('#skills-msg');
+  btn.disabled = true;
+  errEl.hidden = true;
+  try {
+    const res = (await api('POST', '/api/skills/sync', { projectId: selectedProjectId() })) as { synced: number; overview: SkillsOverview };
+    renderSkillsOverview(res.overview);
+    msgEl.textContent = res.synced ? `${res.synced} link(s) sincronizado(s) entre Claude, Codex e Antigravity.` : 'Os 3 provedores já estão sincronizados.';
+    msgEl.hidden = false;
+  } catch (err) {
+    errEl.textContent = (err as Error).message;
+    errEl.hidden = false;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('#skills-list').addEventListener('click', async (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-install]');
+  if (!btn) return;
+  const pack = btn.closest<HTMLElement>('.skill-pack');
+  const packId = btn.dataset.install!;
+  const scope = pack?.dataset.scope as 'global' | 'project' | undefined;
+  const errEl = dlgSkills.querySelector<HTMLElement>('.error')!;
+  const msgEl = $('#skills-msg');
+  const prev = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Instalando…';
+  errEl.hidden = true;
+  try {
+    const res = (await api('POST', '/api/skills/install', { packId, scope, projectId: selectedProjectId() })) as { overview: SkillsOverview };
+    renderSkillsOverview(res.overview);
+    msgEl.textContent = `Pacote ${packId} instalado/atualizado nos 3 provedores.`;
+    msgEl.hidden = false;
+  } catch (err) {
+    errEl.textContent = (err as Error).message;
+    errEl.hidden = false;
+    btn.disabled = false;
+    btn.textContent = prev;
+  }
+});
 
 // ---------- pedidos respondidos pelo escritório ----------
 

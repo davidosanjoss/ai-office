@@ -80,7 +80,7 @@ const MASTER_TOOLS = [
   },
   {
     name: 'encerrar_worker',
-    description: 'Encerra o processo de um worker concluído para liberar vaga (mantém o worktree).',
+    description: 'Encerra um worker só se o usuário pedir ou faltar vaga; prefira manter aberto e reutilizar via enviar.',
     inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
   },
   {

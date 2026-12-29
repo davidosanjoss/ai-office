@@ -1496,5 +1496,15 @@ describe('delegação entre provedores (MCP do escritório)', () => {
     expect(patched.status).toBe(200);
     expect(patched.data.projects?.[0].orchestration?.reviewPolicy).toBe('antes-pr');
     expect((await api('PATCH', `/api/rooms/${room.id}/projects/${project.id}`, { orchestration: { enabled: true, reviewPolicy: 'invalida' } })).status).toBe(400);
+
+    // Rotas de skills unificadas (/api/skills, /api/skills/sync, /api/skills/install).
+    const sk = await api<{ packs: { id: string }[]; totals: { expectedGlobal: number } }>('GET', `/api/skills?projectId=${project.id}`);
+    expect(sk.status).toBe(200);
+    expect(sk.data.packs).toHaveLength(10);
+    expect(sk.data.totals.expectedGlobal).toBe(29);
+    const synced = await api<{ synced: number }>('POST', '/api/skills/sync', { projectId: project.id });
+    expect(synced.status).toBe(200);
+    expect(synced.data.synced).toBe(0);
+    expect((await api('POST', '/api/skills/install', { packId: 'inexistente' })).status).toBe(400);
   });
 });

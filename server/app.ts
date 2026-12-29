@@ -31,6 +31,7 @@ import { contextInfo } from './context.ts';
 import { DEFAULT_CONTEXT_POLICY, validPolicy } from '../shared/context.ts';
 import { IncidentError, addParticipants, closeIncident, incidentAt, leaveIncidents, openIncident, openWarShell, sendMessage, shareMessage } from './incidents.ts';
 import { MemoryError, memoryEvents, memoryStatus, openDataDir, startInstall, startUninstall } from './memory.ts';
+import { SkillsError, installSkillPack, skillsOverview, syncSkillLinks } from './skills.ts';
 import { pickFolder } from './picker.ts';
 import { ObsidianError, obsidianEvents, obsidianStatus, setObsidian, syncObsidian } from './obsidian.ts';
 import { parseModels } from '../shared/models.ts';
@@ -655,6 +656,33 @@ export async function buildApp(opts: { port?: number } = {}) {
   });
   /** Sincroniza agora e responde quando acabar. */
   app.post('/api/obsidian/sync', async () => syncObsidian());
+
+  // ---------- skills unificadas (Claude Code, Codex e Antigravity) ----------
+
+  app.get<{ Querystring: { projectId?: string } }>('/api/skills', async (req) => {
+    const dir = req.query.projectId ? projectDir(req.query.projectId) : undefined;
+    return skillsOverview(dir);
+  });
+
+  app.post<{ Body: { projectId?: string } }>('/api/skills/sync', async (req) => {
+    const dir = req.body?.projectId ? projectDir(req.body.projectId) : undefined;
+    const { synced, details } = syncSkillLinks(dir);
+    return { synced, details, overview: skillsOverview(dir) };
+  });
+
+  app.post<{ Body: { packId?: string; scope?: string; projectId?: string; skills?: unknown } }>('/api/skills/install', async (req, reply) => {
+    const packId = String(req.body?.packId ?? '').trim();
+    const scope = req.body?.scope === 'global' || req.body?.scope === 'project' ? req.body.scope : undefined;
+    const dir = req.body?.projectId ? projectDir(req.body.projectId) : undefined;
+    const skills = Array.isArray(req.body?.skills) ? req.body.skills.map(String) : undefined;
+    try {
+      const { output, synced } = await installSkillPack(packId, { scope, projectPath: dir, skills });
+      return { ok: true, synced, output, overview: skillsOverview(dir) };
+    } catch (err) {
+      if (err instanceof SkillsError) return reply.code(400).send({ error: err.message });
+      return reply.code(500).send({ error: (err as Error).message });
+    }
+  });
 
   // ---------- worktree de um agente: PR, merge na sala e encerrar ----------
 
