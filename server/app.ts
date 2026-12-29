@@ -34,6 +34,8 @@ import { MemoryError, memoryEvents, memoryStatus, openDataDir, startInstall, sta
 import { pickFolder } from './picker.ts';
 import { ObsidianError, obsidianEvents, obsidianStatus, setObsidian, syncObsidian } from './obsidian.ts';
 import { parseModels } from '../shared/models.ts';
+import { parseOrchestration, parseReviewPolicy } from '../shared/orchestration.ts';
+import { parseProfession } from '../shared/professions.ts';
 import { ANTHROPIC_CURRENT_MODELS, GOOGLE_STANDARD_PRICES, OPENAI_STANDARD_PRICES, type Place, type Price, type UsageRecord, costOf, dayKey, priceFor, summarize, tokensOf } from '../shared/usage.ts';
 import { codexPlanUsage, customPrices, prices, receiveRecords, setPrice, usageRecords } from './usage.ts';
 import { professionForRecord } from './profession-usage.ts';
@@ -293,7 +295,7 @@ export async function buildApp(opts: { port?: number } = {}) {
   });
 
   /** Edita a ficha de um projeto. `redraft` refaz o rascunho automático e volta a deixá-lo automático. */
-  app.patch<{ Params: { id: string; pid: string }; Body: { name?: string; summary?: string; redraft?: boolean; models?: unknown } }>(
+  app.patch<{ Params: { id: string; pid: string }; Body: { name?: string; summary?: string; redraft?: boolean; models?: unknown; orchestration?: unknown } }>(
     '/api/rooms/:id/projects/:pid',
     async (req, reply) => {
       const room = store.rooms.get(req.params.id);
@@ -306,6 +308,12 @@ export async function buildApp(opts: { port?: number } = {}) {
         if (models === null) return reply.code(400).send({ error: 'Modelo inválido: use um alias (ex.: opus) ou o nome completo (ex.: claude-opus-5-5)' });
         if (models) next.models = models;
         else delete next.models;
+      }
+      if (req.body && 'orchestration' in req.body) {
+        const orch = parseOrchestration(req.body.orchestration);
+        if (orch === null) return reply.code(400).send({ error: 'Configuração de orquestração inválida' });
+        if (orch) next.orchestration = orch;
+        else delete next.orchestration;
       }
       if (typeof req.body?.name === 'string' && req.body.name.trim()) next.name = req.body.name.trim();
       if (req.body?.redraft) {
@@ -429,16 +437,47 @@ export async function buildApp(opts: { port?: number } = {}) {
   app.get('/api/:kind/:id/history/tree', folderRoute((cwd, req) => treeAt(cwd, req.query.ref, req.query.path ?? '')));
   app.get('/api/:kind/:id/history/show', folderRoute((cwd, req) => fileAt(cwd, req.query.ref, req.query.path)));
 
-  app.post<{ Body: { roomId: string; name?: string; worktree?: boolean; projectId?: string; kind?: string } }>('/api/agents', async (req, reply) => {
+  app.post<{
+    Body: {
+      roomId: string;
+      name?: string;
+      worktree?: boolean;
+      projectId?: string;
+      kind?: string;
+      role?: string;
+      profession?: string;
+      reviewPolicy?: string;
+      maxWorkers?: number;
+      marketingEnabled?: boolean;
+    };
+  }>('/api/agents', async (req, reply) => {
     try {
       const projectId = req.body?.projectId ? String(req.body.projectId) : undefined;
       const kind = req.body?.kind ?? 'claude';
       if (kind !== 'claude' && kind !== 'codex' && kind !== 'antigravity') return reply.code(400).send({ error: 'Tipo de agente inválido' });
-      return await createAgent(String(req.body?.roomId), { name: req.body?.name, worktree: !!req.body?.worktree, projectId, kind });
+      const role = req.body?.role === 'master' ? 'master' : req.body?.role === 'worker' ? 'worker' : undefined;
+      if (req.body?.role && !role) return reply.code(400).send({ error: 'Papel inválido (use master ou worker)' });
+      const profession = req.body?.profession ? parseProfession(req.body.profession) : undefined;
+      if (req.body?.profession && !profession) return reply.code(400).send({ error: 'Profissão desconhecida' });
+      const reviewPolicy = req.body?.reviewPolicy ? parseReviewPolicy(req.body.reviewPolicy) : undefined;
+      if (req.body?.reviewPolicy && !reviewPolicy) return reply.code(400).send({ error: 'Política de revisão inválida' });
+      const maxWorkers = req.body?.maxWorkers !== undefined ? Number(req.body.maxWorkers) : undefined;
+      if (maxWorkers !== undefined && (!Number.isInteger(maxWorkers) || maxWorkers < 1 || maxWorkers > 12)) {
+        return reply.code(400).send({ error: 'maxWorkers deve ser um inteiro entre 1 e 12' });
+      }
+      return await createAgent(String(req.body?.roomId), {
+        name: req.body?.name,
+        worktree: !!req.body?.worktree,
+        projectId,
+        kind,
+        role,
+        profession,
+        reviewPolicy,
+        maxWorkers,
+        marketingEnabled: req.body?.marketingEnabled === true,
+      });
     } catch (err) {
       return reply.code(400).send({ error: (err as Error).message });
-    }
-  });
 
   app.post<{ Body: { roomId: string; projectId?: string } }>('/api/shells', async (req, reply) => {
     try {

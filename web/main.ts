@@ -5,6 +5,8 @@ import { windowsSteps } from '../shared/memory.ts';
 import { type PendingRequest, alwaysLabel, requestSummary } from '../shared/permissions.ts';
 import { MODEL_GROUPS, modelsLabel } from '../shared/models.ts';
 import { CONTEXT_LIMIT } from '../shared/context.ts';
+import { DEFAULT_REVIEW_POLICY, type ReviewPolicy } from '../shared/orchestration.ts';
+import { professionDisplay } from '../shared/professions.ts';
 import { FLOOR_COLORS, type Cell } from '../shared/building.ts';
 import { countChanges, parseDiff, renderDiff } from './diff.ts';
 import { Explorer, type ExplorerTarget } from './files.ts';
@@ -415,6 +417,7 @@ function renderAll(full = true) {
   renderTabs();
   renderRoomInfo();
   renderModelsPanel();
+  renderOrchestrationPanel();
   renderRoomUsage();
   renderAgentDetails();
   renderSquadBoard();
@@ -470,7 +473,7 @@ function renderTabs() {
   // Só recria os botões quando algo das abas muda: recriar a cada atualização de agente fazia um
   // clique cair num botão que acabou de ser trocado (e não pegar).
   const key = JSON.stringify([
-    tabs.map((a) => [a.id, a.name, a.status, a.kind, a.worktreeBranch, a.projectId]),
+    tabs.map((a) => [a.id, a.name, a.status, a.kind, a.worktreeBranch, a.projectId, a.role, a.profession]),
     selectedAgent,
     selectedRoom,
     selectedWar,
@@ -481,7 +484,7 @@ function renderTabs() {
   if (key === tabsKey) {
     for (const a of tabs) {
       const tab = nav.querySelector<HTMLElement>(`.tab[data-id="${a.id}"]`);
-      if (tab) tab.title = a.activity;
+      if (tab) tab.title = a.profession ? `${professionDisplay(a.profession)} · ${a.activity}` : a.activity;
     }
     return;
   }
@@ -491,13 +494,13 @@ function renderTabs() {
     const tab = document.createElement('button');
     tab.className = `tab ${a.id === selectedAgent && !explorer.isShown() ? 'active' : ''} ${a.status}`;
     tab.dataset.id = a.id;
-    tab.title = a.activity;
+    tab.title = a.profession ? `${professionDisplay(a.profession)} · ${a.activity}` : a.activity;
     tab.innerHTML =
       a.kind === 'shell'
         ? `<span class="prompt-icon">&gt;_</span>`
         : `<span class="dot" style="background:${STATUS_COLOR[a.status]}"></span>`;
     const name = document.createElement('span');
-    name.textContent = a.name;
+    name.textContent = a.role === 'master' ? `👑 ${a.name}` : a.name;
     tab.appendChild(name);
     // Numa sala com vários projetos, a aba diz em qual o agente trabalha.
     const tabRoom = state.rooms.find((r) => r.id === a.roomId);
@@ -645,6 +648,66 @@ function renderRoomInfo() {
     office.reveal(moved.id);
   });
 }
+
+// ---------- Modo Orquestrado (Asgard) ----------
+
+function currentOrchestrationContext() {
+  if (selectedWar !== undefined) return undefined;
+  const room = state.rooms.find((r) => r.id === selectedRoom);
+  if (!room) return undefined;
+  const agent = state.agents.find((a) => a.id === selectedAgent);
+  const project = (agent?.kind !== 'shell' ? logic.agentProject(room, agent) : undefined) ?? logic.roomProject(room, roomProjectSel.get(room.id));
+  if (!project?.orchestration?.enabled) return undefined;
+  return { room, project, orch: project.orchestration };
+}
+
+function renderOrchestrationPanel() {
+  const panel = $('#orchestration-panel');
+  const ctx = currentOrchestrationContext();
+  panel.hidden = !ctx;
+  if (!ctx) return;
+  const { room, project, orch } = ctx;
+  $('#orch-project').textContent = (room.projects?.length ?? 0) > 1 ? `· ${project.name}` : '';
+  const master = state.agents.find((a) => a.id === orch.masterAgentId) ?? state.agents.find((a) => a.roomId === room.id && a.role === 'master');
+  $('#orch-master-line').textContent = master
+    ? `Mestre: ${master.name} (${master.status === 'exited' ? 'fora do escritório' : master.activity || master.status})`
+    : 'Sem Mestre ativo — contrate Odin em "+ Agente".';
+  const select = $<HTMLSelectElement>('#orch-review-policy');
+  select.value = orch.reviewPolicy ?? DEFAULT_REVIEW_POLICY;
+}
+
+$('#orch-review-policy').addEventListener('change', async () => {
+  const ctx = currentOrchestrationContext();
+  if (!ctx) return;
+  const reviewPolicy = $<HTMLSelectElement>('#orch-review-policy').value as ReviewPolicy;
+  try {
+    const updated = (await api('PATCH', `/api/rooms/${ctx.room.id}/projects/${ctx.project.id}`, {
+      orchestration: { ...ctx.orch, reviewPolicy },
+    })) as Room;
+    upsert(state.rooms, updated);
+    toast('Política do Revisor (Tyr) atualizada.', 'done', () => {});
+  } catch (err) {
+    toast((err as Error).message, 'waiting', () => {});
+  }
+});
+
+function sendAuditToMaster(prompt: string) {
+  const ctx = currentOrchestrationContext();
+  if (!ctx) return;
+  const master =
+    state.agents.find((a) => a.id === ctx.orch.masterAgentId && a.status !== 'exited') ??
+    state.agents.find((a) => a.roomId === ctx.room.id && a.role === 'master' && a.status !== 'exited');
+  if (!master) return toast('Abra ou retome o Mestre (Odin) para rodar a auditoria.', 'waiting', () => {});
+  selectAgent(master.id);
+  send({ t: 'in', id: master.id, data: `${prompt}\r` });
+}
+
+$('#orch-audit-bloat').addEventListener('click', () =>
+  sendAuditToMaster('Rode /ponytail-audit neste projeto e me apresente o relatório ranqueado sem alterar arquivos.'),
+);
+$('#orch-audit-tokens').addEventListener('click', () =>
+  sendAuditToMaster('Rode a auditoria de eficiência de tokens com `npx --yes github:KasperChenGH/token-diet review --dir .` e resuma as melhorias.'),
+);
 
 // ---------- pedidos respondidos pelo escritório ----------
 
@@ -2184,13 +2247,31 @@ $('#btn-browse').addEventListener('click', async () => {
 
 const dlgAgent = $<HTMLDialogElement>('#dlg-agent');
 let agentRoom = '';
+function syncAgentDialogMode() {
+  const isMaster = dlgAgent.querySelector<HTMLInputElement>('input[name=mode]:checked')?.value === 'master';
+  $('#agent-master-opts').hidden = !isMaster;
+  $('#agent-worktree-row').hidden = isMaster;
+  const nameInput = dlgAgent.querySelector<HTMLInputElement>('input[name=name]')!;
+  nameInput.placeholder = isMaster ? 'Odin' : 'sorteado se vazio';
+}
+for (const r of dlgAgent.querySelectorAll<HTMLInputElement>('input[name=mode]')) {
+  r.addEventListener('change', syncAgentDialogMode);
+}
 formDialog(dlgAgent, async (data) => {
+  const isMaster = data.get('mode') === 'master';
   const agent = (await api('POST', '/api/agents', {
     roomId: agentRoom,
     kind: data.get('kind'),
     projectId: data.get('project') || undefined,
     name: data.get('name'),
-    worktree: data.get('worktree') === 'on',
+    worktree: !isMaster && data.get('worktree') === 'on',
+    ...(isMaster
+      ? {
+          role: 'master',
+          reviewPolicy: data.get('reviewPolicy') || DEFAULT_REVIEW_POLICY,
+          marketingEnabled: data.get('marketingEnabled') === 'on',
+        }
+      : {}),
   })) as Agent;
   upsert(state.agents, agent);
   selectAgent(agent.id);
@@ -2203,6 +2284,9 @@ function openAgentDialog(roomId: string) {
   const current = logic.roomProject(room, roomProjectSel.get(roomId))?.id;
   $('#agent-project').replaceChildren(...projects.map((p) => new Option(p.name, p.id, false, p.id === current)));
   $('#agent-project-row').hidden = projects.length < 2;
+  const livreRadio = dlgAgent.querySelector<HTMLInputElement>('input[name=mode][value=livre]')!;
+  livreRadio.checked = true;
+  syncAgentDialogMode();
   dlgAgent.querySelector<HTMLElement>('.error')!.hidden = true;
   dlgAgent.showModal();
 }

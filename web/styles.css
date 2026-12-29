@@ -2229,6 +2229,16 @@ body.dir-hidden #directory {
 .provider-models { color: var(--muted); font-size: 11px; margin-top: 2px; }
 .prof-models { color: var(--muted); font-size: 11px; max-width: 260px; white-space: normal; }
 .model-breakdown { display: block; color: var(--muted); font-size: 10px; font-weight: normal; }
+
+/* Modo Orquestrado (Asgard): card lateral e opções no diálogo de contratar agente. */
+#orchestration-panel p { margin: 0 0 8px; font-size: 12px; }
+.orch-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+.orch-field select { background: var(--bg-2); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; font-size: 12px; }
+.orch-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.agent-mode { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-2); }
+.agent-mode label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; cursor: pointer; }
+#agent-master-opts { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-2); }
+#agent-master-opts[hidden] { display: none; }
 .provider .meter { display: block; height: 6px; border-radius: 3px; background: var(--bg-2); overflow: hidden; margin: 2px 0; }
 .provider .meter i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
 

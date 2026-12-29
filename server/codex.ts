@@ -26,7 +26,7 @@ export function codexArgs(agent: Agent, resume: boolean, model: string | undefin
     args.push('-c', `hooks.${event}=[{hooks=[{type="command",command=${JSON.stringify(`${command} ${event}`)},timeout=${timeout}}]}]`);
   }
   // O MCP do escritório (delegar a subagentes). O Codex não repassa o ambiente aos MCPs: as variáveis vão explícitas.
-  const office = officeMcpServer(agent.id);
+  const office = officeMcpServer(agent.id, agent.role);
   config('mcp_servers.ai-office.command', office.command);
   config('mcp_servers.ai-office.args', office.args);
   for (const [key, value] of Object.entries(office.env ?? {})) config(`mcp_servers.ai-office.env.${key}`, value);

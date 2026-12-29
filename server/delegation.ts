@@ -22,11 +22,13 @@ import {
   parseKind,
   parseProviderChoice,
 } from '../shared/delegation.ts';
+import { MASTER_MAX_CHILDREN, checkScope, parseScope } from '../shared/orchestration.ts';
 import { PROFESSIONS, PROFESSION_IDS, type DietLevel, type Profession, parseProfession, professionName } from '../shared/professions.ts';
 import { type ProviderQuotaInput, chooseProvider, formatQuotasReport } from '../shared/routing.ts';
 import type { Agent } from '../shared/types.ts';
-import { createAgent, isRunning, nowFile, writeInput } from './agents.ts';
+import { createAgent, isRunning, nowFile, stopAgent, writeInput } from './agents.ts';
 import { CONTEXT_DIR, digestOf, setPendingDossier, tailLines, transcriptOf } from './context.ts';
+import { gitInfo } from './git.ts';
 import { replyFrom } from './incidents.ts';
 import { agyHasMemory, claudeHasMemory, codexMemory } from './memory.ts';
 import { planUsage } from './plan.ts';
@@ -35,6 +37,7 @@ import { recordSessionProfession } from './profession-usage.ts';
 import { memoryScope, projectOf } from './projects.ts';
 import { store } from './store.ts';
 import { codexPlanUsage, usageRecords } from './usage.ts';
+import { WorktreeError, mergeWorktree, openPr, worktreeStatus } from './worktree.ts';
 
 export class DelegationError extends Error {}
 
@@ -84,6 +87,7 @@ export interface DelegateInput {
   nome?: unknown;
   profissao?: unknown;
   excluir_provedor?: unknown;
+  escopo?: unknown;
 }
 
 /** Snapshot ao vivo dos 3 provedores (disponibilidade + cotas oficiais 5h e semanal). */
@@ -113,6 +117,7 @@ export async function quotasReport(args: { profissao?: unknown; excluir_provedor
 export async function delegate(parentId: string, input: DelegateInput): Promise<string> {
   const parent = store.agents.get(parentId);
   if (!parent || parent.kind === 'shell') throw new DelegationError('Só um agente do escritório pode delegar.');
+  if (parent.role === 'worker') throw new DelegationError('Workers do Modo Orquestrado não abrem subagentes; reporte ao Mestre (Odin).');
   const profRaw = String(input.profissao ?? '').trim();
   const professionId = profRaw ? parseProfession(profRaw) : undefined;
   if (profRaw && !professionId) {
@@ -130,13 +135,15 @@ export async function delegate(parentId: string, input: DelegateInput): Promise<
   if (!task) throw new DelegationError('Descreva a tarefa.');
   if (task.length > 20_000) throw new DelegationError('A tarefa passou de 20 mil caracteres: resuma e aponte arquivos.');
   if (depthOf(parent) >= MAX_DEPTH) throw new DelegationError(`Um subagente de subagente não delega de novo (no máximo ${MAX_DEPTH} níveis).`);
-  const open = [...store.agents.values()].filter((a) => a.delegatedBy?.id === parentId && a.status !== 'exited');
-  if (open.length >= MAX_CHILDREN) throw new DelegationError(`Você já tem ${open.length} subagentes abertos (máximo ${MAX_CHILDREN}). Espere um terminar.`);
   const room = store.rooms.get(parent.roomId);
   if (!room) throw new DelegationError('Sala não encontrada.');
   const wanted = String(input.projeto ?? '').trim().toLowerCase();
   const project = wanted ? room.projects?.find((p) => p.id === wanted || p.name.toLowerCase() === wanted) : projectOf(room, parent.projectId);
   if (!project) throw new DelegationError(`Projeto "${input.projeto}" não está na sala. Projetos: ${(room.projects ?? []).map((p) => p.name).join(', ')}.`);
+  const maxChildren = parent.role === 'master' ? (project.orchestration?.maxWorkers ?? MASTER_MAX_CHILDREN) : MAX_CHILDREN;
+  const open = [...store.agents.values()].filter((a) => a.delegatedBy?.id === parentId && a.status !== 'exited');
+  if (open.length >= maxChildren) throw new DelegationError(`Você já tem ${open.length} subagentes abertos (máximo ${maxChildren}). Espere ou encerre um concluído.`);
+  const scope = parseScope(input.escopo);
 
   let kind: DelegateKind;
   let diet: DietLevel | undefined;
@@ -181,6 +188,7 @@ export async function delegate(parentId: string, input: DelegateInput): Promise<
     memoryScope: memoryScope(project.path),
     profession,
     diet,
+    scope,
   });
   const child = await createAgent(room.id, {
     kind,
@@ -190,6 +198,8 @@ export async function delegate(parentId: string, input: DelegateInput): Promise<
     // Antes de o processo abrir: a tarefa espera o primeiro SessionStart dele.
     setup: (a) => {
       a.delegatedBy = { id: parent.id, name: parent.name };
+      if (parent.role === 'master') a.role = 'worker';
+      if (scope) a.scope = scope;
       if (professionId) {
         a.profession = professionId;
         recordSessionProfession(a.sessionId, professionId);
@@ -248,8 +258,45 @@ function listText(parentId: string): string {
     .join('\n');
 }
 
-/** Espera o subagente terminar (ou pedir aprovação, ou sair), até `segundos`. */
-export async function waitChild(parentId: string, childId: unknown, seconds?: unknown): Promise<string> {
+/** Espera um ou vários subagentes terminarem (ou pedirem aprovação, ou saírem), até `segundos`. */
+export async function waitChild(
+  parentId: string,
+  childId: unknown,
+  seconds?: unknown,
+  opts: { ids?: unknown; any?: unknown } = {},
+): Promise<string> {
+  const idList = Array.isArray(opts.ids) ? opts.ids.map((x) => String(x ?? '').trim()).filter(Boolean) : [];
+  if (idList.length) {
+    const entries = [...new Set(idList)].map((id) => ({ id, d: own(parentId, id) }));
+    const waitAny = opts.any !== false;
+    const ms = Math.max(0, Math.min(WAIT_MAX_S, Number(seconds ?? WAIT_DEFAULT_S) || 0)) * 1000;
+    const ready = () => {
+      const states = entries.map(({ id, d }) => viewOf(id, d).state);
+      return waitAny ? states.some((s) => s !== 'trabalhando') : states.every((s) => s !== 'trabalhando');
+    };
+    if (!ready() && ms > 0) {
+      await new Promise<void>((resolve) => {
+        const watched = new Set(entries.map((e) => e.id));
+        const done = () => {
+          clearTimeout(timer);
+          store.off('msg', onMsg);
+          for (const id of watched) replies.off(id, check);
+          resolve();
+        };
+        const check = () => {
+          if (ready()) done();
+        };
+        const onMsg = (msg: { t: string; agent?: Agent; id?: string }) => {
+          if ((msg.agent?.id && watched.has(msg.agent.id)) || (msg.id && watched.has(msg.id))) check();
+        };
+        const timer = setTimeout(done, ms);
+        store.on('msg', onMsg);
+        for (const id of watched) replies.on(id, check);
+      });
+    }
+    return entries.map(({ id, d }) => childText(viewOf(id, d))).join('\n\n---\n\n');
+  }
+
   if (childId === undefined || childId === null || childId === '') return listText(parentId);
   const d = own(parentId, childId);
   const id = String(childId).trim();
@@ -274,6 +321,91 @@ export async function waitChild(parentId: string, childId: unknown, seconds?: un
     });
   }
   return childText(viewOf(id, d));
+}
+
+/** Verificação determinística de escopo e git do worktree de um worker (0 tokens de modelo). */
+export async function verifyScope(parentId: string, childId: unknown): Promise<string> {
+  own(parentId, childId);
+  const id = String(childId).trim();
+  const child = store.agents.get(id);
+  if (!child) throw new DelegationError(`Subagente "${id}" não encontrado.`);
+  const room = store.rooms.get(child.roomId);
+  if (!room) throw new DelegationError('Sala não encontrada.');
+  const project = projectOf(room, child.projectId);
+  const git = await gitInfo(child.cwd);
+  const workingFiles = (git.files ?? []).map((f) => f.path);
+  const branchFiles = (git.branchFiles ?? []).map((f) => f.path);
+  const allFiles = [...new Set([...workingFiles, ...branchFiles])];
+  const scope = checkScope(allFiles, child.scope);
+
+  const lines = [`# Verificação de escopo: ${child.name} (id ${child.id})`];
+  lines.push(`- Branch: ${git.branch ?? '(sem git)'}${child.worktreeBranch ? ` (worktree)` : ''}`);
+  if (child.worktreeBranch) {
+    try {
+      const st = await worktreeStatus(child, { ...room, path: project.path });
+      lines.push(`- Worktree vs ${st.target ?? 'sala'}: +${st.ahead} commit(s), -${st.behind} atrás, ${st.dirty} não commitado(s)`);
+      if (st.conflicts?.length) lines.push(`- CONFLITOS previstos: ${st.conflicts.join(', ')}`);
+      else lines.push(`- Conflitos previstos: nenhum`);
+      if (st.pr) lines.push(`- PR: ${st.pr}`);
+    } catch (err) {
+      lines.push(`- Worktree: ${(err as Error).message}`);
+    }
+  } else {
+    lines.push(`- Arquivos não commitados: ${workingFiles.length}`);
+  }
+  lines.push(`- Escopo: ${scope.ok ? 'OK' : 'VIOLAÇÃO DETECTADA'}`);
+  if (scope.outsideAllow.length) lines.push(`  - Fora do permitido: ${scope.outsideAllow.join(', ')}`);
+  if (scope.hitForbid.length) lines.push(`  - Em área proibida: ${scope.hitForbid.join(', ')}`);
+  if (child.scope?.doneCriteria) lines.push(`- Critério de pronto: ${child.scope.doneCriteria}`);
+  lines.push(`- Arquivos alterados (${allFiles.length}): ${allFiles.length ? allFiles.slice(0, 30).join(', ') : '(nenhum)'}`);
+  return lines.join('\n');
+}
+
+/** Encerra o PTY de um worker concluído (liberando vaga no Mestre) sem apagar o worktree. */
+export async function closeWorker(parentId: string, childId: unknown): Promise<string> {
+  own(parentId, childId);
+  const id = String(childId).trim();
+  const child = store.agents.get(id);
+  if (!child) throw new DelegationError(`Subagente "${id}" não encontrado.`);
+  await stopAgent(id);
+  store.log(parentId, `Encerrou o worker ${child.name} (id ${id})`, 'system');
+  return `Worker ${child.name} (id ${id}) encerrado${child.worktreeBranch ? ` (branch ${child.worktreeBranch} preservada)` : ''}.`;
+}
+
+/** Integra o worktree de um worker (merge na branch da sala ou PR) — exclusivo do Mestre. */
+export async function integrateWorker(
+  parentId: string,
+  childId: unknown,
+  args: { acao?: unknown; titulo?: unknown; corpo?: unknown } = {},
+): Promise<string> {
+  const parent = store.agents.get(parentId);
+  if (parent?.role !== 'master') throw new DelegationError('Só o Agente Mestre (Odin) pode integrar worktrees.');
+  own(parentId, childId);
+  const id = String(childId).trim();
+  const child = store.agents.get(id);
+  if (!child?.worktreeBranch) throw new DelegationError('Este worker não trabalha num worktree.');
+  const room = store.rooms.get(child.roomId);
+  if (!room) throw new DelegationError('Sala não encontrada.');
+  const projectRoom = { ...room, path: projectOf(room, child.projectId).path };
+  const acao = String(args.acao ?? '').trim().toLowerCase();
+  if (acao !== 'merge' && acao !== 'pr') throw new DelegationError('acao deve ser "merge" ou "pr".');
+  try {
+    if (acao === 'merge') {
+      const { target } = await mergeWorktree(child, projectRoom);
+      store.log(parentId, `Integrou ${child.worktreeBranch} (${child.name}) em ${target}`, 'system');
+      return `Branch ${child.worktreeBranch} (${child.name}) integrada em ${target}.`;
+    }
+    const st = await worktreeStatus(child, projectRoom);
+    const title = String(args.titulo ?? '').trim() || st.suggestion.title;
+    const body = String(args.corpo ?? '').trim() || st.suggestion.body;
+    const { url } = await openPr(child, projectRoom, title, body);
+    store.patchAgent(child.id, { worktreePr: url });
+    store.log(parentId, `PR aberto para ${child.name}: ${url}`, 'system');
+    return `PR aberto para ${child.name} (${child.worktreeBranch}): ${url}`;
+  } catch (err) {
+    if (err instanceof WorktreeError) throw new DelegationError(err.message);
+    throw err;
+  }
 }
 
 /** Mais uma mensagem para o subagente (digitada agora, ou quando ele terminar a vez). */
@@ -328,9 +460,15 @@ export async function delegationTool(agentId: string, tool: string, args: Record
     case 'delegar':
       return delegate(agentId, args);
     case 'aguardar':
-      return waitChild(agentId, args.id, args.segundos);
+      return waitChild(agentId, args.id, args.segundos, { ids: args.ids, any: args.qualquer });
     case 'enviar':
       return sendToChild(agentId, args.id, args.mensagem);
+    case 'verificar_escopo':
+      return verifyScope(agentId, args.id);
+    case 'encerrar_worker':
+      return closeWorker(agentId, args.id);
+    case 'integrar_worker':
+      return integrateWorker(agentId, args.id, args);
     default:
       throw new DelegationError(`Ferramenta desconhecida: ${tool}`);
   }

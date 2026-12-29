@@ -290,6 +290,21 @@
             <p id="models-stale" class="models-stale" hidden></p>
           </form>
         </section>
+        <section id="orchestration-panel" class="panel" hidden>
+          <h3>👑 Modo Orquestrado <small id="orch-project" class="muted"></small></h3>
+          <p id="orch-master-line" class="muted"></p>
+          <label class="orch-field">Revisor (Tyr)
+            <select id="orch-review-policy">
+              <option value="todo-topico">Todo tópico (automático)</option>
+              <option value="antes-pr">Antes de abrir PR</option>
+              <option value="manual">Manual (sob demanda)</option>
+            </select>
+          </label>
+          <div class="orch-actions">
+            <button id="orch-audit-bloat" type="button" class="btn small ghost" title="Pede ao Mestre para rodar /ponytail-audit no projeto">Auditar bloat</button>
+            <button id="orch-audit-tokens" type="button" class="btn small ghost" title="Pede ao Mestre para rodar auditoria de tokens (KasperChenGH/token-diet)">Auditar tokens</button>
+          </div>
+        </section>
         <p id="room-usage" class="room-usage" hidden></p>
         <section id="agent-details" class="panel" hidden></section>
         <section id="squad-board" class="panel grow" hidden>
@@ -348,13 +363,30 @@
       <form method="dialog">
         <h2>Contratar agente</h2>
         <p class="muted" id="dlg-agent-room"></p>
+        <div class="agent-mode">
+          <label><input type="radio" name="mode" value="livre" checked /> Agente independente <small class="muted">(Modo Livre)</small></label>
+          <label><input type="radio" name="mode" value="master" /> 👑 Mestre do projeto — Odin <small class="muted">(Modo Orquestrado)</small></label>
+        </div>
         <label>Agente <select name="kind"><option value="claude">Claude Code</option><option value="codex">Codex</option><option value="antigravity">Antigravity</option></select></label>
         <label id="agent-project-row">Projeto <select name="project" id="agent-project"></select></label>
         <label>Nome (opcional) <input name="name" autocomplete="off" placeholder="sorteado se vazio" /></label>
-        <label class="check">
+        <label id="agent-worktree-row" class="check">
           <input type="checkbox" name="worktree" />
           <span>Trabalhar num <b>git worktree</b> separado<br /><small>Cria uma branch própria para não conflitar com os outros agentes da sala.</small></span>
         </label>
+        <div id="agent-master-opts" hidden>
+          <label>Política do Revisor (Tyr · cross-model)
+            <select name="reviewPolicy">
+              <option value="todo-topico">Todo tópico (automático)</option>
+              <option value="antes-pr">Antes de abrir PR</option>
+              <option value="manual">Manual (sob demanda)</option>
+            </select>
+          </label>
+          <label class="check">
+            <input type="checkbox" name="marketingEnabled" />
+            <span>Habilitar <b>Bragi</b> (Growth / Marketing) neste projeto</span>
+          </label>
+        </div>
         <p class="error" hidden></p>
         <menu>
           <button value="ok" class="btn">Contratar</button>

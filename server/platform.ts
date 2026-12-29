@@ -14,11 +14,13 @@ export const DATA_DIR = process.env.AI_OFFICE_DATA ?? path.join(os.homedir(), '.
 export const OFFICE_MCP_SCRIPT = fileURLToPath(new URL('../hooks/office-mcp.mjs', import.meta.url));
 
 /** Como abrir o MCP do escritório; com `agentId`, as variáveis vão explícitas (o Codex não repassa o ambiente). */
-export function officeMcpServer(agentId?: string): { command: string; args: string[]; env?: Record<string, string> } {
+export function officeMcpServer(agentId?: string, role?: 'master' | 'worker'): { command: string; args: string[]; env?: Record<string, string> } {
   return {
     command: process.execPath,
     args: [OFFICE_MCP_SCRIPT],
-    ...(agentId ? { env: { AI_OFFICE_URL: `http://${HOST}:${PORT}`, AI_OFFICE_AGENT_ID: agentId } } : {}),
+    ...(agentId
+      ? { env: { AI_OFFICE_URL: `http://${HOST}:${PORT}`, AI_OFFICE_AGENT_ID: agentId, ...(role ? { AI_OFFICE_AGENT_ROLE: role } : {}) } }
+      : {}),
   };
 }
 // Configuráveis para os testes apontarem para pastas temporárias e um Claude falso.

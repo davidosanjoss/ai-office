@@ -1402,4 +1402,99 @@ describe('delegação entre provedores (MCP do escritório)', () => {
       fs.rmSync(memBin, { force: true });
     }
   });
+
+  it('Modo Orquestrado (Odin): MCP expandido só para o Mestre, verificação de escopo, multi-aguardar, bloqueio de subdelegação, merge e política do Tyr', async () => {
+    const room = await newRoom('odin-proj', true);
+    const project = room.projects![0];
+    // Contrata Odin como Mestre do projeto.
+    const odin = await hire(room, { role: 'master', reviewPolicy: 'todo-topico', marketingEnabled: true });
+    await waitStatus(odin.id, 'idle');
+    expect(odin).toMatchObject({ name: 'Odin', role: 'master', profession: 'master' });
+    expect(odin.worktreeBranch).toBeUndefined();
+    expect(store.rooms.get(room.id)?.projects?.[0].orchestration).toMatchObject({
+      enabled: true,
+      masterAgentId: odin.id,
+      reviewPolicy: 'todo-topico',
+      marketingEnabled: true,
+    });
+    await waitOutput(odin.id, '# Papel: Odin — Mestre (Tech Lead)');
+
+    // No MCP real, Odin (AI_OFFICE_AGENT_ROLE=master) enxerga as 3 ferramentas extras de gestão.
+    const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } };
+    const [, masterList] = await mcp({ AI_OFFICE_URL: BASE, AI_OFFICE_AGENT_ID: odin.id, AI_OFFICE_AGENT_ROLE: 'master' }, [
+      init,
+      { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+    ]);
+    expect(masterList.result.tools.map((t: { name: string }) => t.name)).toEqual([
+      'cotas',
+      'delegar',
+      'aguardar',
+      'enviar',
+      'verificar_escopo',
+      'encerrar_worker',
+      'integrar_worker',
+    ]);
+
+    // Odin delega Sindri com escopo estrito (só src/) e um segundo worker (Mimir).
+    const d1 = await tool(odin.id, 'delegar', {
+      provedor: 'auto',
+      profissao: 'backend',
+      tarefa: 'Criar módulo em src/',
+      escopo: { permitir: ['src/'], proibir: ['src/segredo.ts'], criterio: 'commit limpo' },
+    });
+    expect(d1.status, JSON.stringify(d1.data)).toBe(200);
+    const sindri = await waitFor(() => [...store.agents.values()].find((a) => a.delegatedBy?.id === odin.id && a.name === 'Sindri'), 5000, 'Sindri');
+    expect(sindri).toMatchObject({ role: 'worker', profession: 'backend', scope: { allow: ['src/'], forbid: ['src/segredo.ts'], doneCriteria: 'commit limpo' } });
+
+    const d2 = await tool(odin.id, 'delegar', { provedor: 'auto', profissao: 'architect', tarefa: 'Documentar.' });
+    expect(d2.status, JSON.stringify(d2.data)).toBe(200);
+    const mimir = await waitFor(() => [...store.agents.values()].find((a) => a.delegatedBy?.id === odin.id && a.name === 'Mimir'), 5000, 'Mimir');
+
+    // Workers do Modo Orquestrado não podem abrir subagentes por conta própria nem integrar worktrees.
+    expect((await tool(sindri.id, 'delegar', { provedor: 'claude', tarefa: 'sub' })).data.error).toContain('Workers do Modo Orquestrado não abrem subagentes');
+    expect((await tool(sindri.id, 'integrar_worker', { id: mimir.id, acao: 'merge' })).data.error).toContain('Só o Agente Mestre');
+
+    // Multi-aguardar espera ambos os workers concluírem.
+    const waited = await tool(odin.id, 'aguardar', { ids: [sindri.id, mimir.id], qualquer: false, segundos: 10 });
+    expect(waited.status).toBe(200);
+    expect(waited.data.text).toContain('Sindri');
+    expect(waited.data.text).toContain('Mimir');
+
+    // Violação de escopo: Sindri cria um arquivo fora de src/ (README.md).
+    fs.writeFileSync(path.join(sindri.cwd, 'README.md'), 'fora do escopo\n');
+    const bad = await tool(odin.id, 'verificar_escopo', { id: sindri.id });
+    expect(bad.status).toBe(200);
+    expect(bad.data.text).toContain('VIOLAÇÃO DETECTADA');
+    expect(bad.data.text).toContain('Fora do permitido: README.md');
+
+    // Limpa o fora de escopo e commita um arquivo dentro de src/: escopo OK e merge limpo.
+    execFileSync('git', ['-C', sindri.cwd, 'checkout', '--', 'README.md']);
+    fs.mkdirSync(path.join(sindri.cwd, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(sindri.cwd, 'src', 'ok.ts'), 'export const ok = 1;\n');
+    execFileSync('git', ['-C', sindri.cwd, 'add', 'src/ok.ts']);
+    execFileSync('git', ['-C', sindri.cwd, 'commit', '-m', 'feat: modulo ok']);
+    const good = await tool(odin.id, 'verificar_escopo', { id: sindri.id });
+    expect(good.data.text).toContain('Escopo: OK');
+    expect(good.data.text).toContain('+1 commit(s)');
+    expect(good.data.text).toContain('Conflitos previstos: nenhum');
+
+    // Odin integra o worktree de Sindri na branch da sala e encerra o worker.
+    const merged = await tool(odin.id, 'integrar_worker', { id: sindri.id, acao: 'merge' });
+    expect(merged.status, JSON.stringify(merged.data)).toBe(200);
+    expect(merged.data.text).toContain('integrada em main');
+    expect(fs.existsSync(path.join(project.path, 'src', 'ok.ts'))).toBe(true);
+
+    const closed = await tool(odin.id, 'encerrar_worker', { id: sindri.id });
+    expect(closed.status).toBe(200);
+    expect(closed.data.text).toContain('encerrado');
+    expect(store.agents.get(sindri.id)?.status).toBe('exited');
+
+    // PATCH do projeto permite alternar política do Revisor (Tyr) ao vivo.
+    const patched = await api<Room>('PATCH', `/api/rooms/${room.id}/projects/${project.id}`, {
+      orchestration: { enabled: true, masterAgentId: odin.id, reviewPolicy: 'antes-pr' },
+    });
+    expect(patched.status).toBe(200);
+    expect(patched.data.projects?.[0].orchestration?.reviewPolicy).toBe('antes-pr');
+    expect((await api('PATCH', `/api/rooms/${room.id}/projects/${project.id}`, { orchestration: { enabled: true, reviewPolicy: 'invalida' } })).status).toBe(400);
+  });
 });

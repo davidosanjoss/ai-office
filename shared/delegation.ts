@@ -3,6 +3,7 @@
 // o subagente recebe a tarefa e um resumo curto da atividade de quem pediu (o resto ele busca no
 // ai-memory e no quadro da sala, se precisar); quem pediu recebe só a resposta final.
 
+import type { AgentScope } from './orchestration.ts';
 import type { DietLevel, Profession } from './professions.ts';
 
 export type DelegateKind = 'claude' | 'codex' | 'antigravity';
@@ -57,6 +58,8 @@ export interface BriefInput {
   profession?: Profession;
   /** Nível de token-diet ajustado pela pressão de cota do provedor escolhido. */
   diet?: DietLevel;
+  /** Escopo obrigatório (arquivos permitidos/proibidos e critério de pronto). */
+  scope?: AgentScope;
 }
 
 /** O que o subagente recebe no começo da sessão: a tarefa e um resumo curto de quem pediu. */
@@ -77,6 +80,13 @@ export function delegationBrief(b: BriefInput): string {
     out.push(`## Papel e Skills (Asgard)\n${rules.map((r) => `- ${r}`).join('\n')}`);
   } else if (b.diet && b.diet !== 'off') {
     out.push(`## Economia de cota\n- Token-diet ativo em modo \`${b.diet}\`: seja telegráfico e economize leituras de contexto.`);
+  }
+  if (b.scope) {
+    const lines: string[] = [];
+    if (b.scope.allow?.length) lines.push(`- Só altere arquivos dentro de: ${b.scope.allow.map((p) => `\`${p}\``).join(', ')}.`);
+    if (b.scope.forbid?.length) lines.push(`- Não toque em: ${b.scope.forbid.map((p) => `\`${p}\``).join(', ')}.`);
+    if (b.scope.doneCriteria) lines.push(`- Critério de pronto: ${b.scope.doneCriteria}`);
+    if (lines.length) out.push(`## Escopo obrigatório\n${lines.join('\n')}`);
   }
   const act: string[] = [];
   const prompts = b.prompts.slice(-3).map((p) => cut(p.replace(/\s+/g, ' ').trim(), 300)).filter(Boolean);

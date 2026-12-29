@@ -9,11 +9,12 @@ import readline from 'node:readline';
 
 const url = process.env.AI_OFFICE_URL;
 const agentId = process.env.AI_OFFICE_AGENT_ID;
+const agentRole = process.env.AI_OFFICE_AGENT_ROLE;
 
 const TOOLS = [
   {
     name: 'cotas',
-    description: 'Consulta cota 5h/semanal dos provedores (claude, codex, antigravity) e recomenda por profissão.',
+    description: 'Consulta cota 5h/semanal dos provedores e recomenda por profissão.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -24,39 +25,76 @@ const TOOLS = [
   },
   {
     name: 'delegar',
-    description:
-      'Abre subagente (auto, claude, codex ou antigravity) nesta sala. Com auto + profissao, escolhe pela cota 5h/semanal e aplica papel/skills Asgard. Devolve id; use aguardar.',
+    description: 'Abre subagente (auto/claude/codex/antigravity). Com auto+profissao usa cota 5h/7d e perfil Asgard.',
     inputSchema: {
       type: 'object',
       properties: {
         provedor: { type: 'string', enum: ['auto', 'claude', 'codex', 'antigravity'] },
         tarefa: { type: 'string' },
-        profissao: { type: 'string', description: 'Opcional: backend/sindri, frontend/freya, debugger/huginn, reviewer/tyr, security/heimdall, qa/skadi, architect/mimir, marketing/bragi' },
-        excluir_provedor: { type: 'string', enum: ['claude', 'codex', 'antigravity'], description: 'Evita provedor (revisão cross-model)' },
-        projeto: { type: 'string', description: 'Projeto da sala (padrão: o seu)' },
-        worktree: { type: 'boolean', description: 'Branch própria (padrão segue a profissão ou não)' },
+        profissao: { type: 'string', description: 'backend/sindri, frontend/freya, debugger/huginn, reviewer/tyr, security/heimdall, qa/skadi, architect/mimir, marketing/bragi' },
+        excluir_provedor: { type: 'string', enum: ['claude', 'codex', 'antigravity'] },
+        projeto: { type: 'string' },
+        worktree: { type: 'boolean' },
+        escopo: {
+          type: 'object',
+          properties: {
+            permitir: { type: 'array', items: { type: 'string' } },
+            proibir: { type: 'array', items: { type: 'string' } },
+            criterio: { type: 'string' },
+          },
+        },
       },
       required: ['provedor', 'tarefa'],
     },
   },
   {
     name: 'aguardar',
-    description: 'Espera subagente terminar e devolve a resposta final. Sem id, lista os seus.',
+    description: 'Espera subagente(s) terminar. Sem id/ids, lista os seus.',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'string' },
+        ids: { type: 'array', items: { type: 'string' } },
+        qualquer: { type: 'boolean', description: 'Com ids: acorda no primeiro que terminar (padrão sim)' },
         segundos: { type: 'number', description: 'Espera (padrão 50, máx 240)' },
       },
     },
   },
   {
     name: 'enviar',
-    description: 'Manda mensagem a um subagente seu (correção ou próximo passo); resposta via aguardar.',
+    description: 'Manda correção/próximo passo a um subagente; resposta via aguardar.',
     inputSchema: {
       type: 'object',
       properties: { id: { type: 'string' }, mensagem: { type: 'string' } },
       required: ['id', 'mensagem'],
+    },
+  },
+];
+
+/** Ferramentas extras exclusivas do Agente Mestre (Odin): verificação de escopo e ciclo de vida dos workers. */
+const MASTER_TOOLS = [
+  {
+    name: 'verificar_escopo',
+    description: 'Confere diff, arquivos alterados, violações de escopo e conflitos do worker (0 tokens).',
+    inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+  },
+  {
+    name: 'encerrar_worker',
+    description: 'Encerra o processo de um worker concluído para liberar vaga (mantém o worktree).',
+    inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+  },
+  {
+    name: 'integrar_worker',
+    description: 'Traz branch do worker para a sala (merge) ou abre PR. Só chame após aprovação do usuário.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        acao: { type: 'string', enum: ['merge', 'pr'] },
+        titulo: { type: 'string' },
+        corpo: { type: 'string' },
+      },
+      required: ['id', 'acao'],
     },
   },
 ];
@@ -91,7 +129,7 @@ async function handle(msg) {
     case 'ping':
       return reply(id, {});
     case 'tools/list':
-      return reply(id, { tools: url && agentId ? TOOLS : [] });
+      return reply(id, { tools: url && agentId ? (agentRole === 'master' ? [...TOOLS, ...MASTER_TOOLS] : TOOLS) : [] });
     case 'tools/call': {
       if (!url || !agentId) return reply(id, { content: [{ type: 'text', text: 'Fora do AI Office: não há subagentes.' }], isError: true });
       try {
