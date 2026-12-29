@@ -347,3 +347,39 @@ export function openDataDir() {
 export function resetMemoryJob() {
   job = undefined;
 }
+
+function token(): string {
+  for (const f of ['auth-token', path.join('auth-tokens', 'default')]) {
+    try {
+      const t = fs.readFileSync(path.join(dataDir(), f), 'utf8').trim();
+      if (t) return t;
+    } catch {}
+  }
+  throw new MemoryError('Não achei o token do ai-memory na pasta dos dados');
+}
+
+let rpcId = 0;
+/** Chama uma ferramenta do ai-memory. Erro da ferramenta vira exceção com a mensagem dela. */
+export async function memoryTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+  let res: Response;
+  try {
+    res = await fetch(`${url()}/mcp`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token()}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method: 'tools/call', params: { name, arguments: args } }),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    throw new MemoryError('O ai-memory não está respondendo: suas notas vão quando ele voltar');
+  }
+  if (!res.ok) throw new MemoryError(`O ai-memory respondeu ${res.status}`);
+  const msg = (await res.json()) as { error?: { message?: string }; result?: { isError?: boolean; content?: { text?: string }[] } };
+  if (msg.error) throw new MemoryError(msg.error.message ?? 'Erro no ai-memory');
+  const text = msg.result?.content?.[0]?.text;
+  if (msg.result?.isError) throw new MemoryError(text ?? 'Erro no ai-memory');
+  try {
+    return text ? JSON.parse(text) : undefined;
+  } catch {
+    return text;
+  }
+}
