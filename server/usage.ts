@@ -2,7 +2,8 @@
 // - Claude Code: os transcripts em ~/.claude/projects (cada resposta traz o `usage`, o modelo,
 //   a pasta e a hora). A mesma resposta aparece em várias linhas (uma por bloco): conta uma vez,
 //   pelo id da mensagem.
-// - Qualquer outra (Codex, Gemini, um script seu): arquivos .jsonl em ~/.ai-office/uso/entrada,
+// - Codex e Antigravity: registros locais das sessões de cada CLI.
+// - Outras fontes: arquivos .jsonl em ~/.ai-office/uso/entrada,
 //   um UsageRecord por linha, ou a rota POST /api/uso, que grava nessa mesma pasta.
 // A leitura é incremental: guarda até onde leu cada arquivo e só lê o que foi acrescentado.
 
@@ -12,8 +13,8 @@ import { DEFAULT_PRICES, type PlanUsage, type Price, type UsageRecord, parseReco
 import { ANTIGRAVITY_DIR, CLAUDE_DIR, CODEX_DIR, DATA_DIR } from './platform.ts';
 import { antigravitySessionId, antigravityUsageLine, antigravityWorkspaces } from './antigravity.ts';
 import { codexLimitsLine, codexUsageLine, type CodexUsageState } from './codex.ts';
-import { quota } from './quota.ts';
 import { store } from './store.ts';
+import { quota } from './quota.ts';
 
 const USAGE_DIR = path.join(DATA_DIR, 'uso');
 export const INBOX_DIR = path.join(USAGE_DIR, 'entrada');
@@ -86,6 +87,7 @@ async function scan(idx: Index) {
           added++;
         }
       });
+      // O modelo e a sessão podem mudar antes de chegar o próximo token_count.
       if ((idx.files[file]?.offset ?? 0) !== offset) codexChanged = true;
     }
   }
@@ -120,7 +122,7 @@ async function scan(idx: Index) {
   }
   if (added || codexChanged || !fs.existsSync(INDEX_FILE)) {
     fs.mkdirSync(USAGE_DIR, { recursive: true });
-    const tmp = INDEX_FILE + "." + process.pid + ".tmp";
+    const tmp = `${INDEX_FILE}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(idx));
     fs.renameSync(tmp, INDEX_FILE);
   }

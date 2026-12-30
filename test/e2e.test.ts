@@ -453,6 +453,30 @@ describe.skipIf(!chrome)('interface (navegador headless)', () => {
     }
   });
 
+  it('Obsidian: escolhe a pasta, liga e o espelho aparece no vault', async () => {
+    const vault = path.join(process.env.AI_OFFICE_TMP!, 'e2e-vault');
+    await page.goto(BASE);
+    await page.waitForSelector('#office canvas');
+    await clickNow('#btn-obsidian');
+    await page.waitForSelector('#dlg-obsidian[open]');
+    expect(await page.$eval('#btn-obsidian', (e) => e.className)).toContain('off');
+    expect(await page.$eval('#obs-state', (e) => e.textContent)).toContain('Escolha a pasta');
+    // Ligar sem pasta: o erro aparece no diálogo.
+    await page.click('#obs-enabled');
+    await page.click('#obs-save');
+    await page.waitForFunction(() => !(document.querySelector('#dlg-obsidian .error') as HTMLElement).hidden);
+    await page.type('#obs-vault', vault);
+    await page.click('#obs-save');
+    await page.waitForFunction(() => document.querySelector('#btn-obsidian')?.className.includes('on'), { timeout: 10000 });
+    await page.waitForFunction(() => document.querySelector('#obs-state')?.textContent?.startsWith('Sincronizado'));
+    expect(fs.existsSync(path.join(vault, 'ai-memory', 'Início.md'))).toBe(true);
+    expect(fs.existsSync(path.join(vault, 'Minhas notas'))).toBe(true);
+    await page.click('#obs-enabled');
+    await page.click('#obs-save');
+    await page.waitForFunction(() => document.querySelector('#btn-obsidian')?.className.includes('off'));
+    await page.click('#dlg-obsidian button[value=cancel]');
+  });
+
   it('isométrico: clicar na mesa de um agente no mapa abre o terminal dele', async () => {
     const room = [...store.rooms.values()].find((r) => r.path.includes('e2e-repo'))!;
     // Um colega novo, que ninguém abriu ainda.
@@ -1009,7 +1033,11 @@ describe.skipIf(!chrome)('interface (navegador headless)', () => {
     await page.keyboard.press('Enter');
     const a = await waitFor(() => agents().find((x) => !before.has(x.id)), 5000, 'agente novo');
     expect(a.cwd).toBe(path.join(root, 'ms-sales'));
-    await waitScreen('Você trabalha no projeto **ms-sales**');
+    // As instruções vão inteiras para o arquivo do prompt; na tela, o Claude falso as imprime numa
+    // linha só, que já passa da altura do terminal (o começo rola para fora da área visível).
+    const promptFile = path.join(process.env.AI_OFFICE_DATA!, 'salas', room.id, `prompt-${a.id}.md`);
+    await waitFor(() => fs.existsSync(promptFile) && fs.readFileSync(promptFile, 'utf8').includes('Você trabalha no projeto **ms-sales**'), 5000, 'instruções do projeto ms-sales');
+    await waitScreen('**ms-sales** (o seu)');
     // O quadro da sala mostra quem está em cada projeto e no que está trabalhando; a aba diz o projeto.
     await waitStatus(a.id, 'idle');
     await typeInTerminal('prompt revisar o contrato de vendas');
@@ -1070,11 +1098,11 @@ describe.skipIf(!chrome)('interface (navegador headless)', () => {
       groups.map((group) => [group.label, group.disabled]),
     )).toEqual([['Anthropic', false], ['OpenAI', false], ['Google · Antigravity', false]]);
     await page.click('#models-form input[value=duplo]');
-    await page.select('#model-choice-reasoning', 'claude-opus-5-5');
-    await page.select('#model-choice-execution', 'claude-sonnet-5-5');
+    await page.select('#model-choice-reasoning', 'claude-opus-5-6');
+    await page.select('#model-choice-execution', 'claude-sonnet-5-6');
     await page.click('#models-form button[type=submit]');
     await waitFor(() => store.rooms.get(room.id)!.projects![1].models?.mode === 'duplo', 3000, 'modelos salvos');
-    expect(store.rooms.get(room.id)!.projects![1].models).toEqual({ mode: 'duplo', reasoning: 'claude-opus-5-5', execution: 'claude-sonnet-5-5' });
+    expect(store.rooms.get(room.id)!.projects![1].models).toEqual({ mode: 'duplo', reasoning: 'claude-opus-5-6', execution: 'claude-sonnet-5-6' });
     // O Saulo abriu no padrão da conta: a troca vale quando ele retomar.
     await page.waitForFunction(() => document.querySelector('#models-stale:not([hidden])')?.textContent?.includes('Saulo'));
     // Nome que não é de modelo: o servidor recusa e a mensagem aparece.
@@ -1097,7 +1125,9 @@ describe.skipIf(!chrome)('interface (navegador headless)', () => {
     await page.waitForFunction(() => [...document.querySelectorAll('#usage-places tr')].some((r) => r.textContent?.includes('SAFF Faturamento · ms-sales')));
     expect(await page.$$('#usage-chart path.bar')).not.toHaveLength(0);
     expect(await page.$eval('#usage-legend', (e) => e.textContent)).toContain('claude');
+    expect(await page.$eval('#usage-professions', (e) => e.textContent)).toContain('Livre . Agente independente');
     expect(await page.$('#usage-models tr[data-model="claude-opus-5-5"] input[name=input]')).not.toBeNull();
+    expect(await page.$$eval('#usage-models tr[data-model="claude-opus-5-6"] input', (inputs) => inputs.slice(0, 2).map((i) => (i as HTMLInputElement).value))).toEqual(['4', '20']);
     const openAIPrice = await page.$$eval('#usage-models tr[data-model="gpt-6.2-sol"] input', (inputs) =>
       Object.fromEntries(inputs.map((input) => [input.name, Number(input.value)])),
     );

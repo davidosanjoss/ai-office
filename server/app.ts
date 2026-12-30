@@ -7,6 +7,7 @@ import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import Fastify from 'fastify';
 import type { ClientMsg, MemoryStatus, ServerMsg } from '../shared/types.ts';
+import type { ObsidianStatus } from '../shared/obsidian.ts';
 import {
   createAgent,
   createShell,
@@ -30,10 +31,15 @@ import { contextInfo } from './context.ts';
 import { DEFAULT_CONTEXT_POLICY, validPolicy } from '../shared/context.ts';
 import { IncidentError, addParticipants, closeIncident, incidentAt, leaveIncidents, openIncident, openWarShell, sendMessage, shareMessage } from './incidents.ts';
 import { MemoryError, memoryEvents, memoryStatus, openDataDir, startInstall, startUninstall } from './memory.ts';
+import { SkillsError, installSkillPack, skillsOverview, syncSkillLinks } from './skills.ts';
 import { pickFolder } from './picker.ts';
+import { ObsidianError, obsidianEvents, obsidianStatus, setObsidian, syncObsidian } from './obsidian.ts';
 import { parseModels } from '../shared/models.ts';
+import { parseOrchestration, parseReviewPolicy } from '../shared/orchestration.ts';
+import { parseProfession } from '../shared/professions.ts';
 import { ANTHROPIC_CURRENT_MODELS, GOOGLE_STANDARD_PRICES, OPENAI_STANDARD_PRICES, type Place, type Price, type UsageRecord, costOf, dayKey, priceFor, summarize, tokensOf } from '../shared/usage.ts';
 import { codexPlanUsage, customPrices, prices, receiveRecords, setPrice, usageRecords } from './usage.ts';
+import { professionForRecord } from './profession-usage.ts';
 import { mobileMemory, mobileReview } from './mobile.ts';
 import { quota } from './quota.ts';
 import { planUsage, recordPlan } from './plan.ts';
@@ -82,9 +88,11 @@ export async function buildApp(opts: { port?: number } = {}) {
     const send = (msg: ServerMsg) => socket.readyState === socket.OPEN && socket.send(JSON.stringify(msg));
     const onMsg = (msg: ServerMsg) => send(msg);
     const onMemory = (memory: MemoryStatus) => send({ t: 'memory', memory });
+    const onObsidian = (obsidian: ObsidianStatus) => send({ t: 'obsidian', obsidian });
     const onRequests = (requests: ReturnType<typeof pendingRequests>) => send({ t: 'requests', requests });
     store.on('msg', onMsg);
     memoryEvents.on('status', onMemory);
+    obsidianEvents.on('status', onObsidian);
     requestEvents.on('change', onRequests);
     setViewers(++viewers);
     send({ t: 'state', state: store.snapshot() });
@@ -117,6 +125,7 @@ export async function buildApp(opts: { port?: number } = {}) {
     socket.on('close', () => {
       store.off('msg', onMsg);
       memoryEvents.off('status', onMemory);
+      obsidianEvents.off('status', onObsidian);
       requestEvents.off('change', onRequests);
       setViewers(--viewers);
     });
@@ -289,7 +298,7 @@ export async function buildApp(opts: { port?: number } = {}) {
   });
 
   /** Edita a ficha de um projeto. `redraft` refaz o rascunho automático e volta a deixá-lo automático. */
-  app.patch<{ Params: { id: string; pid: string }; Body: { name?: string; summary?: string; redraft?: boolean; models?: unknown } }>(
+  app.patch<{ Params: { id: string; pid: string }; Body: { name?: string; summary?: string; redraft?: boolean; models?: unknown; orchestration?: unknown } }>(
     '/api/rooms/:id/projects/:pid',
     async (req, reply) => {
       const room = store.rooms.get(req.params.id);
@@ -299,9 +308,15 @@ export async function buildApp(opts: { port?: number } = {}) {
       // Modelos: null ou vazio volta ao padrão da conta; nome estranho é recusado (vira argumento do claude).
       if (req.body && 'models' in req.body) {
         const models = parseModels(req.body.models);
-        if (models === null) return reply.code(400).send({ error: 'Modelo inválido: use um alias (ex.: opus) ou o nome completo (ex.: claude-opus-5-5)' });
+        if (models === null) return reply.code(400).send({ error: 'Modelo inválido: use um alias (ex.: opus) ou o nome completo (ex.: claude-opus-5-6)' });
         if (models) next.models = models;
         else delete next.models;
+      }
+      if (req.body && 'orchestration' in req.body) {
+        const orch = parseOrchestration(req.body.orchestration);
+        if (orch === null) return reply.code(400).send({ error: 'Configuração de orquestração inválida' });
+        if (orch) next.orchestration = orch;
+        else delete next.orchestration;
       }
       if (typeof req.body?.name === 'string' && req.body.name.trim()) next.name = req.body.name.trim();
       if (req.body?.redraft) {
@@ -425,12 +440,47 @@ export async function buildApp(opts: { port?: number } = {}) {
   app.get('/api/:kind/:id/history/tree', folderRoute((cwd, req) => treeAt(cwd, req.query.ref, req.query.path ?? '')));
   app.get('/api/:kind/:id/history/show', folderRoute((cwd, req) => fileAt(cwd, req.query.ref, req.query.path)));
 
-  app.post<{ Body: { roomId: string; name?: string; worktree?: boolean; projectId?: string; kind?: string } }>('/api/agents', async (req, reply) => {
+  app.post<{
+    Body: {
+      roomId: string;
+      name?: string;
+      worktree?: boolean;
+      projectId?: string;
+      kind?: string;
+      role?: string;
+      profession?: string;
+      reviewPolicy?: string;
+      maxWorkers?: number;
+      marketingEnabled?: boolean;
+      startWithGrill?: boolean;
+    };
+  }>('/api/agents', async (req, reply) => {
     try {
       const projectId = req.body?.projectId ? String(req.body.projectId) : undefined;
       const kind = req.body?.kind ?? 'claude';
       if (kind !== 'claude' && kind !== 'codex' && kind !== 'antigravity') return reply.code(400).send({ error: 'Tipo de agente inválido' });
-      return await createAgent(String(req.body?.roomId), { name: req.body?.name, worktree: !!req.body?.worktree, projectId, kind });
+      const role = req.body?.role === 'master' ? 'master' : req.body?.role === 'worker' ? 'worker' : undefined;
+      if (req.body?.role && !role) return reply.code(400).send({ error: 'Papel inválido (use master ou worker)' });
+      const profession = req.body?.profession ? parseProfession(req.body.profession) : undefined;
+      if (req.body?.profession && !profession) return reply.code(400).send({ error: 'Profissão desconhecida' });
+      const reviewPolicy = req.body?.reviewPolicy ? parseReviewPolicy(req.body.reviewPolicy) : undefined;
+      if (req.body?.reviewPolicy && !reviewPolicy) return reply.code(400).send({ error: 'Política de revisão inválida' });
+      const maxWorkers = req.body?.maxWorkers !== undefined ? Number(req.body.maxWorkers) : undefined;
+      if (maxWorkers !== undefined && (!Number.isInteger(maxWorkers) || maxWorkers < 1 || maxWorkers > 12)) {
+        return reply.code(400).send({ error: 'maxWorkers deve ser um inteiro entre 1 e 12' });
+      }
+      return await createAgent(String(req.body?.roomId), {
+        name: req.body?.name,
+        worktree: !!req.body?.worktree,
+        projectId,
+        kind,
+        role,
+        profession,
+        reviewPolicy,
+        maxWorkers,
+        marketingEnabled: req.body?.marketingEnabled === true,
+        startWithGrill: req.body?.startWithGrill !== false,
+      });
     } catch (err) {
       return reply.code(400).send({ error: (err as Error).message });
     }
@@ -484,7 +534,13 @@ export async function buildApp(opts: { port?: number } = {}) {
   app.get('/api/mobile/quotas', async () => {
     await usageRecords();
     const now = Date.now();
-    return { limits: [...quota('Claude Code', planUsage(), now), ...quota('Codex', codexPlanUsage(), now)] };
+    return {
+      limits: [
+        ...quota('Claude Code', planUsage(), now),
+        ...quota('Codex', codexPlanUsage(), now),
+        ...quota('Antigravity', planUsage('antigravity'), now),
+      ],
+    };
   });
 
   app.get<{ Params: { id: string } }>('/api/mobile/review/:id', async (req, reply) => {
@@ -510,7 +566,17 @@ export async function buildApp(opts: { port?: number } = {}) {
     const from = Number(req.query.from) || now - 7 * 24 * 3600 * 1000;
     const to = Number(req.query.to) || now + 1;
     // ler=1 (o painel aberto agora): lê o que há de novo mesmo que a última leitura seja recente.
-    return summarize(await usageRecords(req.query.ler === '1'), { from, to, now, locate: placeOf, prices: prices(), plan: planUsage(), codexPlan: codexPlanUsage(), agyPlan: planUsage('antigravity') });
+    return summarize(await usageRecords(req.query.ler === '1'), {
+      from,
+      to,
+      now,
+      locate: placeOf,
+      prices: prices(),
+      plan: planUsage(),
+      codexPlan: codexPlanUsage(),
+      agyPlan: planUsage('antigravity'),
+      professionOf: (r) => professionForRecord(r, store.agents.values()),
+    });
   });
 
   /** Outras fontes (Codex, Gemini, um script seu): um registro ou uma lista no formato UsageRecord. */
@@ -611,6 +677,47 @@ export async function buildApp(opts: { port?: number } = {}) {
   app.post('/api/memory/install', memoryRoute(() => startInstall()));
   app.post('/api/memory/uninstall', memoryRoute(() => startUninstall()));
   app.post('/api/memory/open', memoryRoute(() => (openDataDir(), { ok: true })));
+
+  // ---------- Obsidian (espelho da memória num vault, e as suas notas de volta) ----------
+
+  app.get('/api/obsidian', async () => obsidianStatus());
+  app.put<{ Body: { enabled?: unknown; vault?: unknown } }>('/api/obsidian', async (req, reply) => {
+    try {
+      return setObsidian(req.body ?? {});
+    } catch (err) {
+      if (err instanceof ObsidianError) return reply.code(400).send({ error: err.message });
+      throw err;
+    }
+  });
+  /** Sincroniza agora e responde quando acabar. */
+  app.post('/api/obsidian/sync', async () => syncObsidian());
+
+  // ---------- skills unificadas (Claude Code, Codex e Antigravity) ----------
+
+  app.get<{ Querystring: { projectId?: string } }>('/api/skills', async (req) => {
+    const dir = req.query.projectId ? projectDir(req.query.projectId) : undefined;
+    return skillsOverview(dir);
+  });
+
+  app.post<{ Body: { projectId?: string } }>('/api/skills/sync', async (req) => {
+    const dir = req.body?.projectId ? projectDir(req.body.projectId) : undefined;
+    const { synced, details } = syncSkillLinks(dir);
+    return { synced, details, overview: skillsOverview(dir) };
+  });
+
+  app.post<{ Body: { packId?: string; scope?: string; projectId?: string; skills?: unknown } }>('/api/skills/install', async (req, reply) => {
+    const packId = String(req.body?.packId ?? '').trim();
+    const scope = req.body?.scope === 'global' || req.body?.scope === 'project' ? req.body.scope : undefined;
+    const dir = req.body?.projectId ? projectDir(req.body.projectId) : undefined;
+    const skills = Array.isArray(req.body?.skills) ? req.body.skills.map(String) : undefined;
+    try {
+      const { output, synced } = await installSkillPack(packId, { scope, projectPath: dir, skills });
+      return { ok: true, synced, output, overview: skillsOverview(dir) };
+    } catch (err) {
+      if (err instanceof SkillsError) return reply.code(400).send({ error: err.message });
+      return reply.code(500).send({ error: (err as Error).message });
+    }
+  });
 
   // ---------- worktree de um agente: PR, merge na sala e encerrar ----------
 

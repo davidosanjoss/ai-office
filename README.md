@@ -18,6 +18,7 @@ Um escritório em pixel art para gerenciar várias sessões do Claude Code ao me
 - Barra lateral com **git** (branch, arquivos modificados, commits) e o **feed de atividade**.
 - Opção de colocar cada agente num **git worktree** com branch própria, para vários agentes mexerem no mesmo repo sem conflito. Quando ele termina, o painel de git **abre o PR** (push + `gh pr create`, com título e descrição sugeridos pelos commits), **traz o trabalho para a branch da sala** (merge local, que avisa antes se daria conflito) e **encerra o worktree** (a branch só pode ser apagada se o trabalho já estiver na sala ou no GitHub).
 - **Memória dos agentes** com o [ai-memory](https://github.com/akitaonrails/ai-memory) (opcional): o indicador no topo mostra se ela está ligada e instala com um clique (veja [Memória dos agentes](#memória-dos-agentes-ai-memory)).
+- **Obsidian** (botão no topo): espelha a memória de todos os projetos num vault do Obsidian, interligada no grafo, e manda para o ai-memory o que você escrever lá (veja [Obsidian](#obsidian)).
 
 Tudo roda localmente: o servidor escuta só em `127.0.0.1`.
 
@@ -96,6 +97,15 @@ No **Windows**, o escritório mostra se a memória está ligada e, em vez de ins
 
 Se você usar o comando `ai-memory` direto no terminal (`ai-memory status`, `ai-memory search`…), defina `AI_MEMORY_DATA_DIR` com a pasta dos dados: sem ela, o wrapper do Docker procura um volume que não é o nosso. Para religar hooks e MCP, use o **Instalar** do escritório (ou `npm run memoria:up`), que já passa isso.
 
+### Obsidian
+
+Clique em **Obsidian** no topo, escolha a pasta do vault, marque **Sincronizar** e salve. A cada minuto, e ao subir o escritório, a sincronização faz duas coisas:
+
+- **`ai-memory/`** recebe o espelho da memória de todos os projetos: uma nota por página (decisões, armadilhas, procedimentos, sessões…), com tags, tipo e data no frontmatter; uma nota-índice por projeto; a **Linha do tempo**, com uma nota por dia ligando os projetos; e a nota **Início**, que liga tudo. É gerado: o escritório refaz essa pasta e só mexe nas notas marcadas com `gerado: ai-office` (uma nota sua ali dentro fica intacta).
+- **`Minhas notas/`** é sua. Cada nota que você cria ou edita vai para o ai-memory, e os agentes passam a encontrá-la. Uma nota numa subpasta com o nome de um projeto (o mesmo nome da pasta dele no espelho) vai para esse projeto, em `obsidian/…`; as outras vão para o projeto `obsidian`. Apagar a nota tira a página do ai-memory.
+
+O espelho é lido da pasta de dados do ai-memory, e as notas são gravadas pela API dele em `127.0.0.1`, com o token local: nada sai da máquina. Com o ai-memory fora do ar, o espelho continua e as notas vão na próxima rodada. As configurações ficam em `~/.ai-office/obsidian.json`.
+
 ### Responder pedidos pelo escritório
 
 Quando um agente pede permissão ("posso rodar `npm test`?") ou faz uma pergunta, aparece um cartão em cima do terminal dele, no computador ou no celular: **Permitir**, **Permitir e não perguntar de novo** (com a regra que o Claude Code sugeriu), **Negar…** (com um motivo, que vai para o agente, e a opção de interrompê-lo) ou **Responder no terminal**. Nas perguntas, você escolhe as opções ou escreve outra resposta. O terminal continua perguntando ao mesmo tempo, e vale o que for respondido primeiro. Funciona por um hook `PermissionRequest` só nas sessões do escritório; sem nenhuma página do escritório aberta, ou sem resposta em 30 minutos, o pedido fica só no terminal.
@@ -120,7 +130,7 @@ Os pedidos do **Codex** e os comandos do **Antigravity** também aparecem no car
 No painel da direita, **Modelos** escolhe com que modelo os agentes de cada projeto trabalham:
 
 - **Padrão da conta**: o que o seu Claude Code já usa.
-- **Um modelo**: um alias (`opus`, `sonnet`, `haiku`, `fable`, `sonnet[1m]`) ou o nome completo (`claude-opus-5-5`).
+- **Um modelo**: um alias (`opus`, `sonnet`, `haiku`, `fable`, `sonnet[1m]`) ou o nome completo (`claude-opus-5-6`).
 - **Raciocínio + execução**: um modelo para o modo de planejamento e outro para executar. Usa o `opusplan` do Claude Code, trocando com `ANTHROPIC_DEFAULT_OPUS_MODEL` e `ANTHROPIC_DEFAULT_SONNET_MODEL` o que cada alias quer dizer.
 
 A escolha vale para quem abre ou retoma a conversa; o painel avisa quem ainda está com os modelos antigos.

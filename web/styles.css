@@ -148,6 +148,30 @@ button {
 #dlg-memory {
   max-width: 620px;
 }
+#dlg-obsidian {
+  max-width: 620px;
+}
+.obs-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-direction: row;
+}
+.obs-row {
+  display: flex;
+  gap: 6px;
+}
+.obs-row input {
+  flex: 1;
+}
+.obs-help {
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.obs-help li {
+  margin: 4px 0;
+}
 .mem-checks {
   list-style: none;
   padding: 0;
@@ -2102,6 +2126,8 @@ body.dir-hidden #directory {
   .brand { font-size: 13px; }
   .counters { display: none; }
   #btn-memory { font-size: 9px; padding: 3px 6px; max-width: 64px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* O vault se configura no computador: no celular o botão não cabe na barra. */
+  #btn-obsidian { display: none; }
   #office { height: 34vh; }
   .placeholder { padding: 0 16px; text-align: center; }
   /* Elevador recolhido: só o andar atual; tocar nele abre os outros. */
@@ -2200,11 +2226,37 @@ body.dir-hidden #directory {
 .provider-limit.high .meter i { background: var(--waiting); }
 .provider-spend { display: flex; flex-direction: column; }
 .provider-spend b { font-size: 15px; }
+.provider-models { color: var(--muted); font-size: 11px; margin-top: 2px; }
+.prof-models { color: var(--muted); font-size: 11px; max-width: 260px; white-space: normal; }
+.model-breakdown { display: block; color: var(--muted); font-size: 10px; font-weight: normal; }
+
+/* Modo Orquestrado (Asgard): card lateral e opções no diálogo de contratar agente. */
+#orchestration-panel p { margin: 0 0 8px; font-size: 12px; }
+.orch-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+.orch-field select { background: var(--bg-2); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; font-size: 12px; }
+.orch-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.agent-mode { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-2); }
+.agent-mode label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; cursor: pointer; }
+#agent-master-opts { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-2); }
+#agent-master-opts[hidden] { display: none; }
+
+/* Diálogo de Skills unificadas (Claude, Codex e Antigravity). */
+#dlg-skills { width: min(680px, 94vw); }
+.skills-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0 10px; font-size: 12px; }
+#skills-list { display: flex; flex-direction: column; gap: 8px; max-height: 52vh; overflow-y: auto; padding-right: 2px; }
+.skill-pack { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; background: var(--bg-2); }
+.skill-pack-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.skill-pack p { margin: 4px 0 6px; font-size: 11px; }
+.skill-pack-meta { display: flex; flex-wrap: wrap; gap: 6px; }
+.sk-scope { font-size: 10px; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); }
+.sk-pill { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--panel); color: var(--muted); }
+.sk-pill.ok { color: var(--idle); }
 .provider .meter { display: block; height: 6px; border-radius: 3px; background: var(--bg-2); overflow: hidden; margin: 2px 0; }
 .provider .meter i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
 
-/* Explorador: markdown na leitura, formatado para ler. */
-#files-preview[hidden] { display: none; }
+/* Explorador: markdown na leitura, formatado para ler, e preview HTML isolado (Archify). */
+#files-preview[hidden], #files-html-preview[hidden] { display: none; }
+.html-preview { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
 .md-preview {
   flex: 1;
   min-height: 0;
