@@ -1033,7 +1033,11 @@ describe.skipIf(!chrome)('interface (navegador headless)', () => {
     await page.keyboard.press('Enter');
     const a = await waitFor(() => agents().find((x) => !before.has(x.id)), 5000, 'agente novo');
     expect(a.cwd).toBe(path.join(root, 'ms-sales'));
-    await waitScreen('Você trabalha no projeto **ms-sales**');
+    // As instruções vão inteiras para o arquivo do prompt; na tela, o Claude falso as imprime numa
+    // linha só, que já passa da altura do terminal (o começo rola para fora da área visível).
+    const promptFile = path.join(process.env.AI_OFFICE_DATA!, 'salas', room.id, `prompt-${a.id}.md`);
+    await waitFor(() => fs.existsSync(promptFile) && fs.readFileSync(promptFile, 'utf8').includes('Você trabalha no projeto **ms-sales**'), 5000, 'instruções do projeto ms-sales');
+    await waitScreen('**ms-sales** (o seu)');
     // O quadro da sala mostra quem está em cada projeto e no que está trabalhando; a aba diz o projeto.
     await waitStatus(a.id, 'idle');
     await typeInTerminal('prompt revisar o contrato de vendas');
