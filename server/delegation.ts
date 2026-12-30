@@ -27,7 +27,7 @@ import { PROFESSIONS, PROFESSION_IDS, type DietLevel, type Profession, parseProf
 import { type ProviderQuotaInput, chooseProvider, formatQuotasReport } from '../shared/routing.ts';
 import type { Agent } from '../shared/types.ts';
 import { createAgent, isRunning, nowFile, stopAgent, writeInput } from './agents.ts';
-import { CONTEXT_DIR, digestOf, setPendingDossier, tailLines, transcriptOf } from './context.ts';
+import { CONTEXT_DIR, buildDossier, digestOf, setPendingDossier, tailLines, transcriptOf } from './context.ts';
 import { gitInfo } from './git.ts';
 import { replyFrom } from './incidents.ts';
 import { agyHasMemory, claudeHasMemory, codexMemory } from './memory.ts';
@@ -452,6 +452,101 @@ export function onDelegateStop(childId: string, payload: Record<string, unknown>
   replies.emit(childId);
 }
 
+/**
+ * Transfere um worker (ex.: atingiu rate limit ou cota baixa) para outro provedor preservando
+ * a mesma pasta/worktree/branch, a profissão Asgard, o escopo e o dossiê completo da conversa.
+ */
+export async function transferWorker(
+  parentId: string,
+  childId: unknown,
+  args: { provedor?: unknown; tarefa?: unknown } = {},
+): Promise<string> {
+  const parent = store.agents.get(parentId);
+  if (parent?.role !== 'master') throw new DelegationError('Só o Agente Mestre (Odin) pode transferir workers.');
+  own(parentId, childId);
+  const id = String(childId).trim();
+  const oldChild = store.agents.get(id);
+  if (!oldChild) throw new DelegationError(`Subagente "${id}" não encontrado.`);
+  const room = store.rooms.get(oldChild.roomId);
+  if (!room) throw new DelegationError('Sala não encontrada.');
+  const project = projectOf(room, oldChild.projectId);
+  const oldKind = kindOf(oldChild);
+
+  const choice = parseProviderChoice(args.provedor ?? 'auto');
+  if (!choice) throw new DelegationError('provedor deve ser auto, claude, codex ou antigravity.');
+
+  let targetKind: DelegateKind;
+  let diet: DietLevel | undefined;
+  let routingReason: string | undefined;
+  const quotas = await providerQuotas();
+  if (choice === 'auto') {
+    const decision = chooseProvider(quotas, { now: Date.now(), profession: oldChild.profession, excludeProvider: oldKind });
+    if (!decision.chosen) throw new DelegationError(decision.reason);
+    if (decision.chosen === oldKind) {
+      throw new DelegationError(`Nenhum outro provedor além de ${KIND_LABEL[oldKind]} está disponível ou com cota livre para transferência.`);
+    }
+    targetKind = decision.chosen;
+    diet = decision.diet;
+    routingReason = decision.reason;
+  } else {
+    targetKind = choice;
+    const cand = chooseProvider(quotas, { now: Date.now(), profession: oldChild.profession }).candidates.find((c) => c.kind === targetKind);
+    diet = cand?.diet ?? (oldChild.profession ? PROFESSIONS[oldChild.profession].diet : undefined);
+  }
+
+  // Monta o dossiê sem gastar modelo e encerra o PTY antigo preservando o worktree.
+  const dossier = await buildDossier(oldChild);
+  await stopAgent(oldChild.id);
+
+  const profession = oldChild.profession ? PROFESSIONS[oldChild.profession] : undefined;
+  const continuation =
+    String(args.tarefa ?? '').trim() ||
+    `Continue exatamente de onde ${oldChild.name} (${KIND_LABEL[oldKind]}) parou nesta mesma pasta/branch. Leia o dossiê abaixo antes de agir e conclua a tarefa respeitando o escopo.`;
+
+  const brief = `${delegationBrief({
+    parentName: parent.name,
+    parentKind: kindOf(parent),
+    project: project.name,
+    cwd: oldChild.cwd,
+    task: continuation,
+    prompts: recentPrompts(parent),
+    todos: (oldChild.todos ?? []).filter((t) => t.status !== 'completed').map((t) => t.content),
+    activity: oldChild.activity,
+    branch: oldChild.worktreeBranch,
+    nowFile: nowFile(room.id),
+    memory: memoryFor(targetKind),
+    memoryScope: memoryScope(project.path),
+    profession,
+    diet,
+    scope: oldChild.scope,
+  })}\n\n---\n\n${dossier}`;
+
+  const nextChild = await createAgent(room.id, {
+    kind: targetKind,
+    projectId: project.id,
+    name: oldChild.name,
+    profession: oldChild.profession,
+    role: 'worker',
+    reuseWorktree: { cwd: oldChild.cwd, branch: oldChild.worktreeBranch, pr: oldChild.worktreePr },
+    setup: (a) => {
+      a.delegatedBy = { id: parent.id, name: parent.name };
+      a.role = 'worker';
+      if (oldChild.scope) a.scope = oldChild.scope;
+      if (oldChild.profession) {
+        a.profession = oldChild.profession;
+        recordSessionProfession(a.sessionId, oldChild.profession);
+      }
+      setPendingDossier(a.id, a.sessionId, brief, delegationPrompt(parent.name));
+      delegations.set(a.id, { parentId: parent.id, asked: 1, answered: 0, queue: [] });
+    },
+  });
+
+  store.log(parent.id, `Transferiu ${oldChild.name} de ${KIND_LABEL[oldKind]} para ${KIND_LABEL[targetKind]} (id ${nextChild.id})`, 'system');
+  store.log(nextChild.id, `${nextChild.name} assumiu a continuação de ${KIND_LABEL[oldKind]} com dossiê`, 'system');
+  const note = [routingReason, diet && diet !== 'off' ? `token-diet ${diet}` : ''].filter(Boolean).join('; ');
+  return `Worker ${nextChild.name} transferido de ${KIND_LABEL[oldKind]} para ${KIND_LABEL[targetKind]} (novo id ${nextChild.id})${nextChild.worktreeBranch ? `, mantendo branch ${nextChild.worktreeBranch}` : ''}${note ? ` — ${note}` : ''}. Use aguardar com id ${nextChild.id}.`;
+}
+
 /** As ferramentas do MCP do escritório: o texto que volta para o agente. */
 export async function delegationTool(agentId: string, tool: string, args: Record<string, unknown>): Promise<string> {
   switch (tool) {
@@ -467,6 +562,8 @@ export async function delegationTool(agentId: string, tool: string, args: Record
       return verifyScope(agentId, args.id);
     case 'encerrar_worker':
       return closeWorker(agentId, args.id);
+    case 'transferir_worker':
+      return transferWorker(agentId, args.id, args);
     case 'integrar_worker':
       return integrateWorker(agentId, args.id, args);
     default:

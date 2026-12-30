@@ -84,6 +84,19 @@ const MASTER_TOOLS = [
     inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
   },
   {
+    name: 'transferir_worker',
+    description: 'Move um worker para outro provedor (ex.: rate limit) mantendo o mesmo worktree/branch e dossiê.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        provedor: { type: 'string', enum: ['auto', 'claude', 'codex', 'antigravity'] },
+        tarefa: { type: 'string', description: 'Instrução opcional de continuação' },
+      },
+      required: ['id'],
+    },
+  },
+  {
     name: 'integrar_worker',
     description: 'Traz branch do worker para a sala (merge) ou abre PR. Só chame após aprovação do usuário.',
     inputSchema: {

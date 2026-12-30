@@ -86,7 +86,13 @@ function hookSettings(opts: { master?: boolean } = {}) {
     // No Agente Mestre (Odin), após a aprovação humana do Gate 1, delegar/enviar/verificar/encerrar
     // rodam sem interromper; `integrar_worker` (merge/PR) fica fora para sempre exigir aprovação.
     ...(opts.master
-      ? ['mcp__ai-office__delegar', 'mcp__ai-office__enviar', 'mcp__ai-office__verificar_escopo', 'mcp__ai-office__encerrar_worker']
+      ? [
+          'mcp__ai-office__delegar',
+          'mcp__ai-office__enviar',
+          'mcp__ai-office__verificar_escopo',
+          'mcp__ai-office__encerrar_worker',
+          'mcp__ai-office__transferir_worker',
+        ]
       : []),
     ...MEMORY_MCP_TOOLS.flatMap((t) => [`mcp__ai-memory__${t}`, `mcp__ai-office-memory__${t}`]),
   ];
@@ -247,6 +253,8 @@ export async function createAgent(
     reviewPolicy?: ReviewPolicy;
     maxWorkers?: number;
     marketingEnabled?: boolean;
+    /** Reaproveita um worktree/pasta existente (usado no handoff cross-provider). */
+    reuseWorktree?: { cwd: string; branch?: string; pr?: string };
     /** Ajusta o agente antes de o processo abrir (a delegação prepara a tarefa do SessionStart). */
     setup?: (agent: Agent) => void;
   },
@@ -261,9 +269,10 @@ export async function createAgent(
   const name = opts.name?.trim() || (isMaster ? 'Odin' : pickName(roomId));
   const id = randomUUID().slice(0, 8);
 
-  let cwd = project.path;
-  let worktreeBranch: string | undefined;
-  if (opts.worktree && !isMaster) {
+  let cwd = opts.reuseWorktree?.cwd ?? project.path;
+  let worktreeBranch: string | undefined = opts.reuseWorktree?.branch;
+  const worktreePr: string | undefined = opts.reuseWorktree?.pr;
+  if (opts.worktree && !isMaster && !opts.reuseWorktree) {
     const slug = slugify(name);
     worktreeBranch = `office/${slug}-${id}`;
     cwd = path.join(DATA_DIR, 'worktrees', path.basename(project.path), `${slug}-${id}`);
@@ -278,6 +287,7 @@ export async function createAgent(
     name,
     cwd,
     worktreeBranch,
+    ...(worktreePr ? { worktreePr } : {}),
     sessionId: opts.kind === 'codex' || opts.kind === 'antigravity' ? '' : randomUUID(),
     status: 'starting',
     activity: opts.incidentId ? 'Indo para a sala de guerra…' : isMaster ? 'Assumindo o comando do projeto…' : 'Chegando no escritório…',

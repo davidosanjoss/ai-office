@@ -2254,8 +2254,9 @@ body.dir-hidden #directory {
 .provider .meter { display: block; height: 6px; border-radius: 3px; background: var(--bg-2); overflow: hidden; margin: 2px 0; }
 .provider .meter i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
 
-/* Explorador: markdown na leitura, formatado para ler. */
-#files-preview[hidden] { display: none; }
+/* Explorador: markdown na leitura, formatado para ler, e preview HTML isolado (Archify). */
+#files-preview[hidden], #files-html-preview[hidden] { display: none; }
+.html-preview { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
 .md-preview {
   flex: 1;
   min-height: 0;

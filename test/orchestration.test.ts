@@ -66,6 +66,7 @@ describe('orquestração (Modo Orquestrado / Odin)', () => {
     expect(base).toContain('GATE 2 — Validação do tópico');
     expect(base).toContain('Não encerre subagentes quando uma tarefa acabar');
     expect(base).toContain('reutilize-os na próxima tarefa/tópico via `enviar`');
+    expect(base).toContain('transferir_worker');
     expect(base).toContain('automático em todo tópico');
     expect(base).toContain('**Sindri**');
     expect(base).not.toContain('**Bragi**');

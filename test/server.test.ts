@@ -1432,6 +1432,7 @@ describe('delegação entre provedores (MCP do escritório)', () => {
       'enviar',
       'verificar_escopo',
       'encerrar_worker',
+      'transferir_worker',
       'integrar_worker',
     ]);
 
@@ -1488,6 +1489,30 @@ describe('delegação entre provedores (MCP do escritório)', () => {
     expect(closed.status).toBe(200);
     expect(closed.data.text).toContain('encerrado');
     expect(store.agents.get(sindri.id)?.status).toBe('exited');
+
+    // Handoff cross-provider (transferir_worker): com auto e só Claude instalado, avisa claramente;
+    // com destino explícito, transfere mantendo o mesmo worktree/branch, profissão e escopo.
+    const noAlt = await tool(odin.id, 'transferir_worker', { id: sindri.id, provedor: 'auto' });
+    expect(noAlt.status).toBe(400);
+    expect(noAlt.data.error).toContain('Nenhum outro provedor além de Claude Code');
+
+    const handed = await tool(odin.id, 'transferir_worker', { id: sindri.id, provedor: 'claude', tarefa: 'Continue os testes finais.' });
+    expect(handed.status, JSON.stringify(handed.data)).toBe(200);
+    expect(handed.data.text).toContain(`mantendo branch ${sindri.worktreeBranch}`);
+    const nextId = /novo id (\w+)/.exec(handed.data.text ?? '')?.[1];
+    expect(nextId).toBeTruthy();
+    const nextSindri = store.agents.get(nextId!);
+    expect(nextSindri).toMatchObject({
+      name: 'Sindri',
+      cwd: sindri.cwd,
+      worktreeBranch: sindri.worktreeBranch,
+      profession: 'backend',
+      role: 'worker',
+      scope: sindri.scope,
+    });
+    const handedDone = await tool(odin.id, 'aguardar', { id: nextId, segundos: 10 });
+    expect(handedDone.status).toBe(200);
+    expect(handedDone.data.text).toContain('terminou:');
 
     // PATCH do projeto permite alternar política do Revisor (Tyr) ao vivo.
     const patched = await api<Room>('PATCH', `/api/rooms/${room.id}/projects/${project.id}`, {
