@@ -40,6 +40,8 @@ import { parseProfession } from '../shared/professions.ts';
 import { ANTHROPIC_CURRENT_MODELS, GOOGLE_STANDARD_PRICES, OPENAI_STANDARD_PRICES, type Place, type Price, type UsageRecord, costOf, dayKey, priceFor, summarize, tokensOf } from '../shared/usage.ts';
 import { codexPlanUsage, customPrices, prices, receiveRecords, setPrice, usageRecords } from './usage.ts';
 import { professionForRecord } from './profession-usage.ts';
+import { mobileMemory, mobileReview } from './mobile.ts';
+import { quota } from './quota.ts';
 import { planUsage, recordPlan } from './plan.ts';
 import { startShellWatch } from './live.ts';
 import { officeVersion } from './version.ts';
@@ -306,7 +308,7 @@ export async function buildApp(opts: { port?: number } = {}) {
       // Modelos: null ou vazio volta ao padrão da conta; nome estranho é recusado (vira argumento do claude).
       if (req.body && 'models' in req.body) {
         const models = parseModels(req.body.models);
-        if (models === null) return reply.code(400).send({ error: 'Modelo inválido: use um alias (ex.: opus) ou o nome completo (ex.: claude-opus-5-5)' });
+        if (models === null) return reply.code(400).send({ error: 'Modelo inválido: use um alias (ex.: opus) ou o nome completo (ex.: claude-opus-5-6)' });
         if (models) next.models = models;
         else delete next.models;
       }
@@ -450,6 +452,7 @@ export async function buildApp(opts: { port?: number } = {}) {
       reviewPolicy?: string;
       maxWorkers?: number;
       marketingEnabled?: boolean;
+      startWithGrill?: boolean;
     };
   }>('/api/agents', async (req, reply) => {
     try {
@@ -476,9 +479,12 @@ export async function buildApp(opts: { port?: number } = {}) {
         reviewPolicy,
         maxWorkers,
         marketingEnabled: req.body?.marketingEnabled === true,
+        startWithGrill: req.body?.startWithGrill !== false,
       });
     } catch (err) {
       return reply.code(400).send({ error: (err as Error).message });
+    }
+  });
 
   app.post<{ Body: { roomId: string; projectId?: string } }>('/api/shells', async (req, reply) => {
     try {
@@ -524,6 +530,30 @@ export async function buildApp(opts: { port?: number } = {}) {
   });
 
   // ---------- consumo de tokens ----------
+
+  app.get('/api/mobile/quotas', async () => {
+    await usageRecords();
+    const now = Date.now();
+    return { limits: [...quota('Claude Code', planUsage(), now), ...quota('Codex', codexPlanUsage(), now),
+      ...quota('Antigravity', planUsage('antigravity'), now)] };
+  });
+
+  app.get<{ Params: { id: string } }>('/api/mobile/review/:id', async (req, reply) => {
+    const agent = store.agents.get(req.params.id);
+    if (!agent || agent.kind === 'shell') return reply.code(404).send({ error: 'Agente não encontrado' });
+    return mobileReview(agent);
+  });
+
+  app.get<{ Params: { id: string; pid: string } }>('/api/mobile/memory/:id/:pid', async (req, reply) => {
+    const room = store.rooms.get(req.params.id);
+    const project = room?.projects?.find(p => p.id === req.params.pid);
+    if (!project) return reply.code(404).send({ error: 'Projeto não encontrado' });
+    try {
+      return { pages: await mobileMemory(project.path) };
+    } catch {
+      return reply.code(503).send({ error: 'Memória indisponível' });
+    }
+  });
 
   /** Resumo do período (padrão: últimos 7 dias), por sala, projeto, modelo, dia e janela do plano. */
   app.get<{ Querystring: { from?: string; to?: string; ler?: string } }>('/api/uso', async (req) => {

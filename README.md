@@ -128,7 +128,7 @@ Quando um agente pede permissão ("posso rodar `npm test`?") ou faz uma pergunta
 No painel da direita, **Modelos** escolhe com que modelo os agentes de cada projeto trabalham:
 
 - **Padrão da conta**: o que o seu Claude Code já usa.
-- **Um modelo**: um alias (`opus`, `sonnet`, `haiku`, `fable`, `sonnet[1m]`) ou o nome completo (`claude-opus-5-5`).
+- **Um modelo**: um alias (`opus`, `sonnet`, `haiku`, `fable`, `sonnet[1m]`) ou o nome completo (`claude-opus-5-6`).
 - **Raciocínio + execução**: um modelo para o modo de planejamento e outro para executar. Usa o `opusplan` do Claude Code, trocando com `ANTHROPIC_DEFAULT_OPUS_MODEL` e `ANTHROPIC_DEFAULT_SONNET_MODEL` o que cada alias quer dizer.
 
 A escolha vale para quem abre ou retoma a conversa; o painel avisa quem ainda está com os modelos antigos.

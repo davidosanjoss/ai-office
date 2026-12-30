@@ -21,6 +21,12 @@ describe('profissões Asgard', () => {
     expect(PROFESSIONS.qa).toMatchObject({ codename: 'Skadi', readOnly: true });
     expect(PROFESSIONS.architect).toMatchObject({ codename: 'Mimir' });
     expect(PROFESSIONS.marketing).toMatchObject({ codename: 'Bragi', optIn: true });
+
+    // Todas as profissões têm fronteiras explícitas ("até onde vai" e "não faz sem pedido do usuário").
+    for (const id of PROFESSION_IDS) {
+      expect(PROFESSIONS[id].owns.length).toBeGreaterThan(20);
+      expect(PROFESSIONS[id].boundaries).toContain('NÃO');
+    }
   });
 
   it('aceita ids, codinomes nórdicos e apelidos em português (com ou sem acento)', () => {

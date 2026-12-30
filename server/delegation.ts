@@ -204,7 +204,7 @@ export async function delegate(parentId: string, input: DelegateInput): Promise<
         a.profession = professionId;
         recordSessionProfession(a.sessionId, professionId);
       }
-      setPendingDossier(a.id, a.sessionId, brief, delegationPrompt(parent.name));
+      setPendingDossier(a.id, a.sessionId, brief, delegationPrompt(parent.name, profession, kind));
       delegations.set(a.id, { parentId: parent.id, asked: 1, answered: 0, queue: [] });
     },
   });
@@ -536,7 +536,7 @@ export async function transferWorker(
         a.profession = oldChild.profession;
         recordSessionProfession(a.sessionId, oldChild.profession);
       }
-      setPendingDossier(a.id, a.sessionId, brief, delegationPrompt(parent.name));
+      setPendingDossier(a.id, a.sessionId, brief, delegationPrompt(parent.name, profession, targetKind));
       delegations.set(a.id, { parentId: parent.id, asked: 1, answered: 0, queue: [] });
     },
   });

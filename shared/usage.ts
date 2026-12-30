@@ -81,10 +81,10 @@ export const GOOGLE_STANDARD_PRICES: Record<string, Price> = {
 };
 
 /** Modelos atuais da Anthropic: aparecem na tabela de preços do consumo mesmo antes de serem usados. */
-export const ANTHROPIC_CURRENT_MODELS = ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
+export const ANTHROPIC_CURRENT_MODELS = ['claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'];
 
 /**
- * Preços da API da Anthropic (tabela de 2026-11-03). O Haiku 5.5 não tem leitura de cache
+ * Preços da API da Anthropic (tabela de 2026-12-28). O Haiku 5.5 não tem leitura de cache
  * publicada nela: 0,1× a entrada, como nos outros. Você edita os seus no painel (ficam em
  * ~/.ai-office/uso/precos.json) e acrescenta os de outras fontes (GPT, Gemini...).
  */
@@ -94,11 +94,13 @@ export const DEFAULT_PRICES: Record<string, Price> = {
   'claude-fable-5-2': priced(8, 40, 0.2),
   'claude-fable-5-1': priced(10, 50, 0.25),
   'claude-fable-5': priced(10, 50, 1),
+  'claude-opus-5-6': priced(4, 20, 0.2),
   'claude-opus-5-5': priced(4, 20, 0.2),
   'claude-opus-5': priced(5, 25, 0.5),
   'claude-opus-4-8': priced(5, 25, 0.5),
   'claude-opus-4-7': priced(5, 25, 0.5),
   'claude-opus-4-6': priced(5, 25, 0.5),
+  'claude-sonnet-5-6': priced(2, 10, 0.1),
   'claude-sonnet-5-5': priced(2, 10, 0.1),
   'claude-sonnet-5': priced(2, 10, 0.2),
   'claude-sonnet-4-6': priced(3, 15, 0.3),

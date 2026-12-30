@@ -239,7 +239,7 @@ function run(cmd) {
     out(`decisao=${decided ? JSON.stringify(JSON.parse(decided).hookSpecificOutput.decision) : 'terminal'}\r\n`);
     return;
   }
-  if (cmd.startsWith('prompt ') || cmd.startsWith('[Sala de guerra]') || cmd.startsWith('[AI Office]')) {
+  if (cmd.startsWith('prompt ') || cmd.startsWith('[Sala de guerra]') || cmd.startsWith('[AI Office]') || cmd.startsWith('/grill-with-docs')) {
     const text = cmd.startsWith('prompt ') ? cmd.slice(7) : cmd;
     const reply = `feito: ${text}`;
     writeTranscript('user', text);

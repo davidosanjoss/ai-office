@@ -15,8 +15,8 @@ import { agentMovedOn } from './permissions.ts';
 import { forgetShells } from './live.ts';
 import { CLAUDE_DIR, CODEX_DIR, DATA_DIR, HOST, PORT, officeMcpServer, antigravityBin, claudeBin, codexBin, defaultShell, isWindows, ptyCommand } from './platform.ts';
 import { store } from './store.ts';
-import { buildDossier, contextInfo, setPendingDossier } from './context.ts';
-import { DEFAULT_REVIEW_POLICY, MASTER_MAX_CHILDREN, type ReviewPolicy, masterInstructions } from '../shared/orchestration.ts';
+import { buildDossier, clearFirstPrompt, contextInfo, setFirstPrompt, setPendingDossier } from './context.ts';
+import { DEFAULT_REVIEW_POLICY, MASTER_MAX_CHILDREN, type ReviewPolicy, masterInitialPrompt, masterInstructions } from '../shared/orchestration.ts';
 import { type ProfessionId, professionFromName } from '../shared/professions.ts';
 import { recordSessionProfession } from './profession-usage.ts';
 
@@ -253,6 +253,8 @@ export async function createAgent(
     reviewPolicy?: ReviewPolicy;
     maxWorkers?: number;
     marketingEnabled?: boolean;
+    /** Quando `role === 'master'`, inicia automaticamente com `/grill-with-docs` (padrão: true). */
+    startWithGrill?: boolean;
     /** Reaproveita um worktree/pasta existente (usado no handoff cross-provider). */
     reuseWorktree?: { cwd: string; branch?: string; pr?: string };
     /** Ajusta o agente antes de o processo abrir (a delegação prepara a tarefa do SessionStart). */
@@ -315,6 +317,10 @@ export async function createAgent(
     };
     const updatedProjects = (room.projects ?? [project]).map((p) => (p.id === project.id ? { ...p, orchestration: nextOrch } : p));
     store.putRoom({ ...room, projects: updatedProjects });
+    if (opts.startWithGrill !== false) {
+      const kind = agent.kind === 'codex' || agent.kind === 'antigravity' ? agent.kind : 'claude';
+      setFirstPrompt(agent.id, masterInitialPrompt(kind, project.name));
+    }
   }
   store.putAgent(agent);
   spawn(agent, false);
@@ -339,6 +345,7 @@ export async function resumeAgent(id: string, mode?: 'retomar' | 'nova') {
     return;
   }
   const resume = agent.kind === 'codex' || agent.kind === 'antigravity' ? !!agent.sessionId : !!findTranscript(agent.sessionId);
+  if (resume) clearFirstPrompt(id);
   store.patchAgent(id, {
     status: 'starting',
     activity: resume ? 'Voltando ao trabalho…' : 'Começando uma conversa nova…',
@@ -661,6 +668,7 @@ export function stopAgent(id: string): Promise<void> {
 }
 
 export function removeAgent(id: string) {
+  clearFirstPrompt(id);
   killAgent(id);
   running.delete(id);
   scrollbacks.delete(id);

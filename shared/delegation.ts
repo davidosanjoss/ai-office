@@ -72,7 +72,10 @@ export function delegationBrief(b: BriefInput): string {
   if (b.profession) {
     const rules: string[] = [
       `Papel: **${b.profession.codename} — ${b.profession.label}**${b.profession.readOnly ? ' (somente leitura: NÃO edite arquivos; devolva achados e correções sugeridas)' : ''}.`,
-      `Skills obrigatórias da profissão: ${b.profession.skills.map((s) => `\`${s}\``).join(', ')} (leia as relevantes antes de agir).`,
+      `Até onde você vai: ${b.profession.owns}`,
+      `Limite rígido (NÃO ultrapasse sem pedido explícito do usuário): ${b.profession.boundaries}`,
+      `Uso OBRIGATÓRIO de skills desde o 1º prompt (sem pular): ANTES de explorar código, editar arquivos ou responder, leia o \`SKILL.md\` e ative suas skills de profissão: ${b.profession.skills.map((s) => `\`${s}\``).join(', ')}. Não improvise de memória o que está nas skills.`,
+      `Na resposta final para ${b.parentName}, inclua obrigatoriamente uma linha \`Skills usadas: <lista>\`.`,
     ];
     if (b.profession.ponytail !== 'off') rules.push(`Ponytail: modo \`${b.profession.ponytail}\` (mínimo necessário, sem over-engineering).`);
     const diet = b.diet ?? b.profession.diet;
@@ -108,8 +111,13 @@ export function delegationBrief(b: BriefInput): string {
 }
 
 /** A mensagem que o escritório digita no terminal do subagente (uma linha só). */
-export function delegationPrompt(parentName: string): string {
-  return `[AI Office] Faça a tarefa que ${parentName} delegou a você: ela está no contexto desta sessão. Termine respondendo o resultado em poucas linhas.`;
+export function delegationPrompt(parentName: string, profession?: Profession, kind?: DelegateKind): string {
+  if (!profession) {
+    return `[AI Office] Faça a tarefa que ${parentName} delegou a você: ela está no contexto desta sessão. Termine respondendo o resultado em poucas linhas.`;
+  }
+  const prefix = kind === 'codex' ? '$' : '/';
+  const skills = profession.skills.map((s) => `${prefix}${s}`).join(', ');
+  return `[AI Office] Faça a tarefa que ${parentName} delegou a você (no contexto desta sessão). OBRIGATÓRIO antes de qualquer ação: leia e ative suas skills de ${profession.codename} (${skills}) e respeite o limite da sua profissão. Termine resumindo resultado, arquivos e "Skills usadas: ...".`;
 }
 
 export type ChildState = 'trabalhando' | 'terminou' | 'esperando aprovação' | 'saiu';

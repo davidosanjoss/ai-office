@@ -3,6 +3,7 @@ import {
   DEFAULT_REVIEW_POLICY,
   MASTER_MAX_CHILDREN,
   checkScope,
+  masterInitialPrompt,
   masterInstructions,
   matchesScopePattern,
   parseOrchestration,
@@ -68,11 +69,24 @@ describe('orquestração (Modo Orquestrado / Odin)', () => {
     expect(base).toContain('reutilize-os na próxima tarefa/tópico via `enviar`');
     expect(base).toContain('transferir_worker');
     expect(base).toContain('automático em todo tópico');
+    expect(base).toContain('Uso obrigatório de skills (desde o 1º prompt');
+    expect(base).toContain('Skills ativas:');
+    expect(base).toContain('Regra rígida de fronteiras entre profissões');
+    expect(base).toContain('consulte/delegue ao **Mimir**');
+    expect(base).toContain('Nunca opine nem indique arquitetura de projeto sozinho');
     expect(base).toContain('**Sindri**');
+    expect(base).toContain('**Até onde vai:**');
+    expect(base).toContain('**Não faz sem pedido do usuário:**');
     expect(base).not.toContain('**Bragi**');
 
     const withMkt = masterInstructions({ projectName: 'saas', reviewPolicy: 'antes-pr', maxWorkers: 4, marketingEnabled: true });
     expect(withMkt).toContain('antes de abrir PR');
     expect(withMkt).toContain('**Bragi**');
+  });
+
+  it('monta o comando inicial de entrevista (/grill-with-docs no Claude/Antigravity e $grill-with-docs no Codex)', () => {
+    expect(masterInitialPrompt('claude', 'ai-office')).toMatch(/^\/grill-with-docs .*ai-office.*\/i-have-adhd.*Mimir/);
+    expect(masterInitialPrompt('antigravity', 'ai-office')).toMatch(/^\/grill-with-docs .*ai-office.*\/i-have-adhd.*Mimir/);
+    expect(masterInitialPrompt('codex', 'ai-office')).toMatch(/^\$grill-with-docs .*ai-office.*\$i-have-adhd.*Mimir/);
   });
 });

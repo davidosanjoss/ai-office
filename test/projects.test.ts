@@ -123,6 +123,7 @@ describe('roomContext', () => {
     expect(text).toContain('- **ms-sales** (o seu)');
     expect(text).toContain('- plano.md\n- Wiki - Overview.pdf');
     expect(text).toContain('/dados/agora.md');
+    expect(text).toContain('## Uso obrigatório de skills (desde o 1º prompt)');
     expect(text).not.toContain('ai-memory');
   });
 

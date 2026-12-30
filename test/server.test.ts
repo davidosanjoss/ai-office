@@ -650,7 +650,7 @@ describe('sala com vários projetos', () => {
     expect(precos.custom).toContain('gemini-3-pro');
     expect(precos.seen).toContain('claude-opus-5-5');
     // O catálogo atual da Anthropic aparece no consumo mesmo sem uso (o Fable 5.2 ainda não foi usado aqui).
-    expect(precos.anthropic).toEqual(['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
+    expect(precos.anthropic).toEqual(['claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5']);
   });
 
   it('uso oficial do plano: a statusline da sessão entrega os rate_limits, e a sua statusline continua aparecendo', async () => {
@@ -1418,6 +1418,15 @@ describe('delegação entre provedores (MCP do escritório)', () => {
       marketingEnabled: true,
     });
     await waitOutput(odin.id, '# Papel: Odin — Mestre (Tech Lead)');
+    // Odin já abre iniciando a entrevista /grill-with-docs automaticamente.
+    await waitOutput(odin.id, `feito: /grill-with-docs Vamos iniciar o planejamento de ${project.name}.`);
+
+    // Com startWithGrill: false, um segundo Odin não dispara /grill-with-docs automaticamente.
+    const odinNoGrill = await hire(room, { role: 'master', name: 'Odin Silencioso', startWithGrill: false });
+    await waitStatus(odinNoGrill.id, 'idle');
+    await new Promise((r) => setTimeout(r, 1800));
+    expect(ws.out(odinNoGrill.id)).not.toContain('feito: /grill-with-docs');
+    await api('DELETE', `/api/agents/${odinNoGrill.id}`);
 
     // No MCP real, Odin (AI_OFFICE_AGENT_ROLE=master) enxerga as 3 ferramentas extras de gestão.
     const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } };

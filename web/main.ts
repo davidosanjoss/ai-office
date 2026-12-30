@@ -2367,6 +2367,7 @@ formDialog(dlgAgent, async (data) => {
           role: 'master',
           reviewPolicy: data.get('reviewPolicy') || DEFAULT_REVIEW_POLICY,
           marketingEnabled: data.get('marketingEnabled') === 'on',
+          startWithGrill: data.get('startWithGrill') === 'on',
         }
       : {}),
   })) as Agent;
@@ -2383,6 +2384,8 @@ function openAgentDialog(roomId: string) {
   $('#agent-project-row').hidden = projects.length < 2;
   const livreRadio = dlgAgent.querySelector<HTMLInputElement>('input[name=mode][value=livre]')!;
   livreRadio.checked = true;
+  const grillCheck = dlgAgent.querySelector<HTMLInputElement>('input[name=startWithGrill]');
+  if (grillCheck) grillCheck.checked = true;
   syncAgentDialogMode();
   dlgAgent.querySelector<HTMLElement>('.error')!.hidden = true;
   dlgAgent.showModal();

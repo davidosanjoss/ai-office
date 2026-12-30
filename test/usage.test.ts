@@ -29,6 +29,23 @@ describe('transcript do Claude → registro', () => {
 describe('leitura incremental', () => {
   beforeEach(() => resetUsage());
 
+  it('regressão: conserva a troca de modelo do Codex antes do primeiro token após reiniciar', async () => {
+    const dir = path.join(process.env.AI_OFFICE_CODEX_DIR!, 'sessions');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'troca.jsonl');
+    const line = (type: string, payload: object) => JSON.stringify({ type, payload, timestamp: '2026-12-26T10:00:00Z' }) + '\n';
+    fs.writeFileSync(file, line('session_meta', { id: 'troca', cwd: '/proj' }) + line('turn_context', { model: 'gpt-5.4' }));
+    await usageRecords(true);
+    fs.appendFileSync(file, line('turn_context', { model: 'gpt-6.2-sol' }));
+    await usageRecords(true);
+    const index = JSON.parse(fs.readFileSync(path.join(process.env.AI_OFFICE_DATA!, 'uso', 'indice.json'), 'utf8'));
+    expect(index.files[file].codex.model).toBe('gpt-6.2-sol');
+    resetUsage();
+    const tokens = { input_tokens: 100, cached_input_tokens: 70, output_tokens: 10 };
+    fs.appendFileSync(file, line('event_msg', { type: 'token_count', info: { total_token_usage: tokens, last_token_usage: tokens } }));
+    expect((await usageRecords(true)).find(r => r.session === 'troca')).toMatchObject({ model: 'gpt-6.2-sol', input: 30, cacheRead: 70 });
+  });
+
   it('a mesma resposta em várias linhas conta uma vez; lê só o que foi acrescentado, inclusive a linha que estava pela metade', async () => {
     const dir = path.join(process.env.AI_OFFICE_CLAUDE_DIR!, 'projects', `-inc-${Date.now()}`);
     fs.mkdirSync(path.join(dir, 'sessao', 'subagents'), { recursive: true });

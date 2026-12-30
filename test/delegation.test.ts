@@ -39,6 +39,13 @@ describe('delegação entre provedores: o que vai e o que volta', () => {
   it('a mensagem digitada é uma linha só, e os provedores aceitam sinônimos e auto', () => {
     expect(delegationPrompt('Ana')).not.toMatch(/\n/);
     expect(delegationPrompt('Ana').startsWith('[AI Office]')).toBe(true);
+    const sindriClaude = delegationPrompt('Odin', PROFESSIONS.backend, 'claude');
+    expect(sindriClaude).not.toMatch(/\n/);
+    expect(sindriClaude).toContain('OBRIGATÓRIO antes de qualquer ação');
+    expect(sindriClaude).toContain('/test-driven-development');
+    expect(sindriClaude).toContain('Skills usadas:');
+    const sindriCodex = delegationPrompt('Odin', PROFESSIONS.backend, 'codex');
+    expect(sindriCodex).toContain('$test-driven-development');
     expect([parseKind('Gemini'), parseKind('codex'), parseKind('claude-code'), parseKind('gpt')]).toEqual(['antigravity', 'codex', 'claude', undefined]);
     expect([parseProviderChoice('auto'), parseProviderChoice('automático'), parseProviderChoice('claude'), parseProviderChoice('gpt')]).toEqual([
       'auto',
@@ -52,9 +59,18 @@ describe('delegação entre provedores: o que vai e o que volta', () => {
     const backend = delegationBrief({ ...base, profession: PROFESSIONS.backend, diet: 'ultra' });
     expect(backend).toContain('## Papel e Skills (Asgard)');
     expect(backend).toContain('**Sindri — Engenheiro Backend / Core**');
+    expect(backend).toContain('Até onde você vai:');
+    expect(backend).toContain('Limite rígido (NÃO ultrapasse sem pedido explícito do usuário):');
+    expect(backend).toContain('Uso OBRIGATÓRIO de skills desde o 1º prompt');
+    expect(backend).toContain('Skills usadas:');
+    expect(backend).toContain('Mimir');
     expect(backend).toContain('`test-driven-development`');
     expect(backend).toContain('Ponytail: modo `full`');
     expect(backend).toContain('Token-diet: modo `ultra`');
+
+    const architect = delegationBrief({ ...base, profession: PROFESSIONS.architect });
+    expect(architect).toContain('**Mimir — Arquiteto / Docs**');
+    expect(architect).toContain('NÃO implementa código de produção');
 
     const reviewer = delegationBrief({ ...base, profession: PROFESSIONS.reviewer });
     expect(reviewer).toContain('**Tyr — Revisor (Cross-Model)** (somente leitura');

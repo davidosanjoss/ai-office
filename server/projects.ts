@@ -213,6 +213,9 @@ export function roomContext(room: Room, agent: Pick<Agent, 'projectId'>, opts: C
   out.push(
     `## Quem está trabalhando agora\nO escritório mantém \`${opts.nowFile}\` atualizado com o que cada agente da sala está fazendo. Leia antes de mexer num contrato ou numa integração que outro projeto usa.`,
   );
+  out.push(
+    `## Uso obrigatório de skills (desde o 1º prompt)\n- **Antes de agir ou responder (já no 1º turno):** verifique suas skills disponíveis e leia/ative o \`SKILL.md\` de toda skill aplicável ao pedido.\n- **Não improvise de memória** procedimentos cobertos por uma skill instalada. Ao concluir ou responder, informe brevemente quais skills aplicou (\`Skills usadas: ...\`).`,
+  );
   if (opts.memory) {
     const scope = (p: Project) => scopeOf(p.path);
     const me = scope(mine);

@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { type PlanUsage, parseAgyQuota, parsePlan } from '../shared/usage.ts';
 import { DATA_DIR } from './platform.ts';
+import { quota } from './quota.ts';
 
 type PlanSource = 'claude' | 'antigravity';
 type StoredPlan = PlanUsage & { planType?: string };
@@ -44,6 +45,7 @@ export function recordPlan(raw: unknown, now = Date.now(), source: PlanSource = 
   const planType = plan.planType ?? before?.planType;
   if (planType) next.planType = planType;
   current.set(source, next);
+  quota(source === 'claude' ? 'Claude Code' : 'Antigravity', next, now);
   fs.mkdirSync(path.dirname(FILES[source]), { recursive: true });
   fs.writeFileSync(FILES[source], JSON.stringify(next));
   return next;

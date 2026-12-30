@@ -44,6 +44,8 @@ export function handleHook({ event, agentId, payload }: HookBody): object | unde
       if (dossier) {
         parts.push(dossier);
         typeFreshPrompt(id);
+      } else {
+        maybeTypeInitialPrompt(id, payload.source === 'resume');
       }
       return parts.length ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: parts.join('\n\n') } } : undefined;
     }
@@ -64,6 +66,7 @@ export function handleHook({ event, agentId, payload }: HookBody): object | unde
         // O contexto da sala e, na sessão nova com resumo, o dossiê (e o escritório digita a primeira mensagem).
         const dossier = takeDossier(id, convId);
         if (dossier) typeFreshPrompt(id);
+        else maybeTypeInitialPrompt(id, payload.source === 'resume' || !!agent.sessionId);
         const steps = [readAgyPrompt(id), dossier].filter((t): t is string => !!t);
         return steps.length ? { injectSteps: steps.map((systemMessage) => ({ systemMessage: { systemMessage } })) } : {};
       }
@@ -127,6 +130,7 @@ export function handleHook({ event, agentId, payload }: HookBody): object | unde
       onSessionStart(id);
       const output = sessionStartOutput(id, payload.session_id);
       if (output) typeFreshPrompt(id);
+      else maybeTypeInitialPrompt(id, payload.source === 'resume');
       return output;
     }
 
@@ -193,14 +197,24 @@ export function handleHook({ event, agentId, payload }: HookBody): object | unde
 /** Espera o terminal da sessão nova ficar pronto antes de digitar a primeira mensagem. */
 const FRESH_PROMPT_DELAY_MS = 1500;
 
-/** Sessão nova com resumo: o escritório digita a primeira mensagem, e ela começa contando o que sabe. */
-function typeFreshPrompt(id: string) {
-  // Subagente delegado: a mensagem é "faça a tarefa"; sessão nova com resumo: o FRESH_PROMPT.
-  const prompt = takeFirstPrompt(id) ?? FRESH_PROMPT;
+/** Digita uma mensagem no terminal depois que a interface do agente terminou de abrir. */
+function typePrompt(id: string, prompt: string) {
   setTimeout(() => {
     writeInput(id, prompt);
     setTimeout(() => writeInput(id, '\r'), 200);
   }, FRESH_PROMPT_DELAY_MS);
+}
+
+/** Sessão nova com resumo: o escritório digita a primeira mensagem, e ela começa contando o que sabe. */
+function typeFreshPrompt(id: string) {
+  // Subagente delegado: a mensagem é "faça a tarefa"; sessão nova com resumo: o FRESH_PROMPT.
+  typePrompt(id, takeFirstPrompt(id) ?? FRESH_PROMPT);
+}
+
+/** Mensagem inicial sem dossiê (ex.: `/grill-with-docs` ao abrir Odin num projeto novo); nunca em retomadas. */
+function maybeTypeInitialPrompt(id: string, isResume: boolean) {
+  const prompt = takeFirstPrompt(id);
+  if (prompt && !isResume) typePrompt(id, prompt);
 }
 
 type Todo = NonNullable<import('../shared/types.ts').Agent['todos']>[number];

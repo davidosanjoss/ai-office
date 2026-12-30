@@ -26,6 +26,10 @@ export interface Profession {
   codename: string;
   label: string;
   role: 'master' | 'worker';
+  /** Até onde esta profissão vai (o que é responsabilidade dela). */
+  owns: string;
+  /** O que esta profissão NÃO deve fazer por conta própria, salvo pedido explícito do usuário. */
+  boundaries: string;
   /** Skills curadas (nomes em ~/.agents/skills, ~/.claude/skills e ~/.gemini/config/skills). */
   skills: readonly string[];
   ponytail: PonytailLevel;
@@ -49,6 +53,8 @@ export const PROFESSIONS: Record<ProfessionId, Profession> = {
     codename: 'Odin',
     label: 'Mestre (Tech Lead)',
     role: 'master',
+    owns: 'Entrevista de discovery (objetivo, requisitos e critérios de negócio), quebra em tópicos, planejamento de despacho (Gate 1), coordenação/reuso de workers, verificação de escopo e validação final (Gate 2).',
+    boundaries: 'NÃO decide nem recomenda arquitetura/stack/diagramas (consulte Mimir), NÃO implementa backend (Sindri) nem UI (Freya), NÃO investiga bugs profundos (Huginn), NÃO faz revisão final (Tyr), segurança (Heimdall), QA (Skadi) nem marketing (Bragi) — só atua além da orquestração se o usuário pedir explicitamente.',
     skills: [
       'grill-me',
       'grill-with-docs',
@@ -72,6 +78,8 @@ export const PROFESSIONS: Record<ProfessionId, Profession> = {
     codename: 'Sindri',
     label: 'Engenheiro Backend / Core',
     role: 'worker',
+    owns: 'Implementação de lógica de negócio, APIs, serviços, persistência, CLI/core e testes unitários/integração do escopo designado.',
+    boundaries: 'NÃO redesenha arquitetura macro (sinalize ao Odin para consultar Mimir), NÃO mexe em layout/CSS/design de UI (Freya), NÃO abre subagentes nem altera arquivos fora do escopo aprovado.',
     skills: ['test-driven-development', 'verification-before-completion', 'receiving-code-review', 'ponytail', 'token-diet'],
     ponytail: 'full',
     diet: 'on',
@@ -84,6 +92,8 @@ export const PROFESSIONS: Record<ProfessionId, Profession> = {
     codename: 'Freya',
     label: 'Engenheiro Frontend / UI',
     role: 'worker',
+    owns: 'Interface, layout, componentes, UX, acessibilidade, CSS, design system (DESIGN.md) e testes de UI do escopo designado.',
+    boundaries: 'NÃO altera lógica/contratos de backend (Sindri), NÃO muda decisões estruturais de arquitetura (Mimir) nem cria copy/estratégia de growth (Bragi); se precisar de novo contrato, reporte ao Odin.',
     skills: ['impeccable', 'test-driven-development', 'verification-before-completion', 'receiving-code-review', 'ponytail', 'token-diet'],
     ponytail: 'lite',
     diet: 'on',
@@ -96,6 +106,8 @@ export const PROFESSIONS: Record<ProfessionId, Profession> = {
     codename: 'Huginn',
     label: 'Debugger / Investigador',
     role: 'worker',
+    owns: 'Reprodução, diagnóstico de causa raiz, correção cirúrgica do defeito e teste de regressão.',
+    boundaries: 'NÃO faz refatorações amplas, NÃO adiciona features novas nem altera arquitetura fora do mínimo necessário para eliminar o bug.',
     skills: ['systematic-debugging', 'test-driven-development', 'verification-before-completion', 'sherlock', 'ponytail', 'token-diet'],
     ponytail: 'full',
     diet: 'on',
@@ -108,6 +120,8 @@ export const PROFESSIONS: Record<ProfessionId, Profession> = {
     codename: 'Tyr',
     label: 'Revisor (Cross-Model)',
     role: 'worker',
+    owns: 'Revisão crítica de diffs/PRs, detecção de bugs, regressões, aderência à spec e excesso de complexidade (somente leitura).',
+    boundaries: 'NÃO edita arquivos do projeto, NÃO faz commits nem aplica correções diretamente — devolve achados objetivos para o Odin repassar ao implementador.',
     skills: ['code-review', 'ponytail-review', 'review-that-runs', 'token-diet'],
     ponytail: 'off',
     diet: 'on',
@@ -121,6 +135,8 @@ export const PROFESSIONS: Record<ProfessionId, Profession> = {
     codename: 'Heimdall',
     label: 'Auditor de Segurança',
     role: 'worker',
+    owns: 'Modelagem de ameaças (STRIDE), auditoria de vulnerabilidades, revisão de autenticação, permissões, segredos e superfície de ataque (somente leitura).',
+    boundaries: 'NÃO edita código nem implementa as mitigações diretamente — devolve riscos priorizados e controles recomendados para o Odin delegar a correção.',
     skills: ['security-audit', 'threat-model', 'token-diet'],
     ponytail: 'off',
     diet: 'on',
@@ -134,6 +150,8 @@ export const PROFESSIONS: Record<ProfessionId, Profession> = {
     codename: 'Skadi',
     label: 'QA (Usuário Real)',
     role: 'worker',
+    owns: 'Validação ponta a ponta como usuário real, cenários de uso, fluxos críticos, edge cases e evidências de execução (somente leitura).',
+    boundaries: 'NÃO corrige código de produção nem altera arquitetura — reporta o que passou, o que quebrou e passos reproduzíveis para o Odin.',
     skills: ['user-qa', 'verification-before-completion', 'token-diet'],
     ponytail: 'off',
     diet: 'on',
@@ -146,6 +164,8 @@ export const PROFESSIONS: Record<ProfessionId, Profession> = {
     codename: 'Mimir',
     label: 'Arquiteto / Docs',
     role: 'worker',
+    owns: 'Recomendação e desenho de arquitetura, escolha de stack/padrões, ADRs, diagramas interativos (archify), contratos de sistema e documentação técnica.',
+    boundaries: 'NÃO implementa código de produção (backend/frontend), NÃO refatora lógica de negócio nem altera testes de aplicação — entrega apenas arquitetura, contratos, ADRs e documentação para Sindri/Freya.',
     skills: ['adr-setup', 'archify', 'archify-pr', 'token-diet'],
     ponytail: 'off',
     diet: 'lite',
@@ -158,6 +178,8 @@ export const PROFESSIONS: Record<ProfessionId, Profession> = {
     codename: 'Bragi',
     label: 'Growth / Marketing',
     role: 'worker',
+    owns: 'Posicionamento, copywriting, landing pages, SEO, CRO e estratégia de preço/aquisição.',
+    boundaries: 'NÃO altera lógica de backend, segurança nem arquitetura do produto — atua somente em copy, páginas de aquisição e materiais de growth.',
     skills: ['impeccable', 'token-diet'],
     ponytail: 'off',
     diet: 'lite',

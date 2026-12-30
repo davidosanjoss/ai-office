@@ -1094,11 +1094,11 @@ describe.skipIf(!chrome)('interface (navegador headless)', () => {
       groups.map((group) => [group.label, group.disabled]),
     )).toEqual([['Anthropic', false], ['OpenAI', false], ['Google · Antigravity', false]]);
     await page.click('#models-form input[value=duplo]');
-    await page.select('#model-choice-reasoning', 'claude-opus-5-5');
-    await page.select('#model-choice-execution', 'claude-sonnet-5-5');
+    await page.select('#model-choice-reasoning', 'claude-opus-5-6');
+    await page.select('#model-choice-execution', 'claude-sonnet-5-6');
     await page.click('#models-form button[type=submit]');
     await waitFor(() => store.rooms.get(room.id)!.projects![1].models?.mode === 'duplo', 3000, 'modelos salvos');
-    expect(store.rooms.get(room.id)!.projects![1].models).toEqual({ mode: 'duplo', reasoning: 'claude-opus-5-5', execution: 'claude-sonnet-5-5' });
+    expect(store.rooms.get(room.id)!.projects![1].models).toEqual({ mode: 'duplo', reasoning: 'claude-opus-5-6', execution: 'claude-sonnet-5-6' });
     // O Saulo abriu no padrão da conta: a troca vale quando ele retomar.
     await page.waitForFunction(() => document.querySelector('#models-stale:not([hidden])')?.textContent?.includes('Saulo'));
     // Nome que não é de modelo: o servidor recusa e a mensagem aparece.
@@ -1123,6 +1123,7 @@ describe.skipIf(!chrome)('interface (navegador headless)', () => {
     expect(await page.$eval('#usage-legend', (e) => e.textContent)).toContain('claude');
     expect(await page.$eval('#usage-professions', (e) => e.textContent)).toContain('Livre . Agente independente');
     expect(await page.$('#usage-models tr[data-model="claude-opus-5-5"] input[name=input]')).not.toBeNull();
+    expect(await page.$$eval('#usage-models tr[data-model="claude-opus-5-6"] input', (inputs) => inputs.slice(0, 2).map((i) => (i as HTMLInputElement).value))).toEqual(['4', '20']);
     const openAIPrice = await page.$$eval('#usage-models tr[data-model="gpt-6.2-sol"] input', (inputs) =>
       Object.fromEntries(inputs.map((input) => [input.name, Number(input.value)])),
     );
