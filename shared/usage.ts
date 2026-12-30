@@ -2,6 +2,8 @@
 // produz, os preços para o "equivalente na API" e o resumo que o painel mostra. Usado pelo
 // servidor (que lê as fontes e resume) e pela interface (tipos e formatação).
 
+import { FREE_PROFESSION_LABEL, type ProfessionId, professionDisplay } from './professions.ts';
+
 /** Uma resposta de um modelo: quanto ela gastou, onde (pasta) e quando. */
 export interface UsageRecord {
   /** De onde veio: 'claude', 'codex', 'gemini'... (letras minúsculas, números e hífen). */
@@ -79,10 +81,10 @@ export const GOOGLE_STANDARD_PRICES: Record<string, Price> = {
 };
 
 /** Modelos atuais da Anthropic: aparecem na tabela de preços do consumo mesmo antes de serem usados. */
-export const ANTHROPIC_CURRENT_MODELS = ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
+export const ANTHROPIC_CURRENT_MODELS = ['claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'];
 
 /**
- * Preços da API da Anthropic (tabela de 2026-11-03). O Haiku 5.5 não tem leitura de cache
+ * Preços da API da Anthropic (tabela de 2026-12-28). O Haiku 5.5 não tem leitura de cache
  * publicada nela: 0,1× a entrada, como nos outros. Você edita os seus no painel (ficam em
  * ~/.ai-office/uso/precos.json) e acrescenta os de outras fontes (GPT, Gemini...).
  */
@@ -92,11 +94,13 @@ export const DEFAULT_PRICES: Record<string, Price> = {
   'claude-fable-5-2': priced(8, 40, 0.2),
   'claude-fable-5-1': priced(10, 50, 0.25),
   'claude-fable-5': priced(10, 50, 1),
+  'claude-opus-5-6': priced(4, 20, 0.2),
   'claude-opus-5-5': priced(4, 20, 0.2),
   'claude-opus-5': priced(5, 25, 0.5),
   'claude-opus-4-8': priced(5, 25, 0.5),
   'claude-opus-4-7': priced(5, 25, 0.5),
   'claude-opus-4-6': priced(5, 25, 0.5),
+  'claude-sonnet-5-6': priced(2, 10, 0.1),
   'claude-sonnet-5-5': priced(2, 10, 0.1),
   'claude-sonnet-5': priced(2, 10, 0.2),
   'claude-sonnet-4-6': priced(3, 15, 0.3),
@@ -291,7 +295,7 @@ export interface ProviderSession {
   /** Limites oficiais ainda valendo: Claude e Antigravity pela statusline, Codex pelo rollout. */
   plan?: PlanUsage & { planType?: string };
   /** A janela de 5 h aberta: a oficial (pelo reinício informado) ou a estimada pelas respostas. */
-  window?: { start: number; end: number; official: boolean; tokens: Tokens; cost: number; responses: number };
+  window?: { start: number; end: number; official: boolean; tokens: Tokens; cost: number; responses: number; byModel?: Record<string, number> };
   /** Última resposta desta IA. */
   lastAt?: number;
 }
@@ -324,14 +328,17 @@ export function providerSessions(
       const tokens = zero();
       let cost = 0;
       let responses = 0;
+      const byModel: Record<string, number> = {};
       for (const r of recs) {
         if (r.ts < win.start || r.ts >= win.end) continue;
-        add(tokens, tokensOf(r));
+        const t = tokensOf(r);
+        add(tokens, t);
+        byModel[r.model] = (byModel[r.model] ?? 0) + totalTokens(t);
         const p = priceFor(r.model, prices);
         if (p) cost += costOf(r, p);
         responses++;
       }
-      session.window = { ...win, tokens, cost, responses };
+      session.window = { ...win, tokens, cost, responses, ...(Object.keys(byModel).length ? { byModel } : {}) };
     }
     out.push(session);
   }
@@ -359,6 +366,17 @@ export interface UsageRow {
   bySource: Record<string, number>;
 }
 
+/** Consumo agrupado por profissão Asgard ("nome_do_deus . nome_profissão") ou modo livre. */
+export interface ProfessionUsageRow {
+  profession: ProfessionId | 'livre';
+  label: string;
+  tokens: Tokens;
+  cost: number;
+  byModel: Record<string, number>;
+  bySource: Record<string, number>;
+  responses: number;
+}
+
 export interface UsageSummary {
   from: number;
   to: number;
@@ -368,6 +386,8 @@ export interface UsageSummary {
   unpricedTokens: number;
   byModel: { model: string; source: string; tokens: Tokens; cost?: number }[];
   places: UsageRow[];
+  /** Consumo por profissão (deuses Asgard + agentes independentes). */
+  byProfession?: ProfessionUsageRow[];
   /** Total de tokens por dia (data local "AAAA-MM-DD") e fonte. */
   daily: { day: string; bySource: Record<string, number> }[];
   /** Uso oficial do plano, quando alguma sessão do escritório já o recebeu. */
@@ -422,6 +442,8 @@ export function summarize(
     codexPlan?: PlanUsage & { planType?: string };
     /** Limites do Antigravity, que a statusline das sessões dele entrega. */
     agyPlan?: PlanUsage & { planType?: string };
+    /** Profissão Asgard de cada registro de uso (pela sessão do agente). */
+    professionOf?: (r: UsageRecord) => ProfessionId | undefined;
   },
 ): UsageSummary {
   const { from, to, now, locate, prices } = opts;
@@ -431,6 +453,7 @@ export function summarize(
   let unpricedTokens = 0;
   const models = new Map<string, { model: string; source: string; tokens: Tokens; cost?: number }>();
   const daily = new Map<string, Record<string, number>>();
+  const professions = new Map<ProfessionId | 'livre', ProfessionUsageRow>();
   for (const r of recs) {
     const t = tokensOf(r);
     add(totals, t);
@@ -447,6 +470,27 @@ export function summarize(
     const d = daily.get(day) ?? {};
     d[r.source] = (d[r.source] ?? 0) + totalTokens(t);
     daily.set(day, d);
+    const profKey: ProfessionId | 'livre' = opts.professionOf?.(r) ?? 'livre';
+    let pr = professions.get(profKey);
+    if (!pr) {
+      professions.set(
+        profKey,
+        (pr = {
+          profession: profKey,
+          label: profKey === 'livre' ? FREE_PROFESSION_LABEL : professionDisplay(profKey),
+          tokens: zero(),
+          cost: 0,
+          byModel: {},
+          bySource: {},
+          responses: 0,
+        }),
+      );
+    }
+    add(pr.tokens, t);
+    if (c !== undefined) pr.cost += c;
+    pr.byModel[r.model] = (pr.byModel[r.model] ?? 0) + totalTokens(t);
+    pr.bySource[r.source] = (pr.bySource[r.source] ?? 0) + totalTokens(t);
+    pr.responses++;
   }
   // Fontes sempre na mesma ordem (a cor segue a fonte): o Claude primeiro, as outras pelo nome.
   const sources = [...new Set(all.map((r) => r.source))].sort((a, b) => (a === 'claude' ? -1 : b === 'claude' ? 1 : a.localeCompare(b)));
@@ -459,6 +503,7 @@ export function summarize(
     unpricedTokens,
     byModel: [...models.values()].sort((a, b) => totalTokens(b.tokens) - totalTokens(a.tokens)),
     places: rowsFor(recs, locate, prices),
+    byProfession: [...professions.values()].sort((a, b) => totalTokens(b.tokens) - totalTokens(a.tokens)),
     daily: [...daily].sort(([a], [b]) => a.localeCompare(b)).map(([day, bySource]) => ({ day, bySource })),
     providers: providerSessions(all, { now, prices, plans: { claude: opts.plan, codex: opts.codexPlan, antigravity: opts.agyPlan } }),
   };

@@ -7,6 +7,7 @@ import path from 'node:path';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-office-test-'));
 process.env.AI_OFFICE_TMP = tmp;
 process.env.AI_OFFICE_DATA = path.join(tmp, 'data');
+process.env.AI_OFFICE_AGENTS_DIR = path.join(tmp, 'agents');
 process.env.AI_OFFICE_CODEX_DIR = path.join(tmp, 'codex');
 process.env.AI_OFFICE_CODEX_BIN = '';
 process.env.AI_OFFICE_ANTIGRAVITY_DIR = path.join(tmp, 'antigravity-cli');

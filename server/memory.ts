@@ -17,7 +17,8 @@ import { ANTIGRAVITY_CONFIG_DIR, CLAUDE_DIR, CODEX_DIR, antigravityBin, codexBin
 export const memoryEvents = new EventEmitter();
 
 // Tudo configurável para os testes usarem pastas temporárias, um Docker e um wrapper falsos.
-const url = () => process.env.AI_OFFICE_MEMORY_URL ?? `http://127.0.0.1:${MEMORY_PORT}`;
+export const memoryUrl = () => process.env.AI_OFFICE_MEMORY_URL ?? `http://127.0.0.1:${MEMORY_PORT}`;
+const url = memoryUrl;
 const release = () => process.env.AI_OFFICE_MEMORY_RELEASE ?? MEMORY_RELEASE;
 const claudeJson = () => process.env.AI_OFFICE_CLAUDE_JSON ?? path.join(os.homedir(), '.claude.json');
 // Variável definida (mesmo vazia) vence o PATH: um teste "sem Docker" nunca acha o Docker de verdade.
@@ -192,6 +193,10 @@ export function codexMemory() {
 
 export function agyHasMemory(configDir = ANTIGRAVITY_CONFIG_DIR): boolean {
   return agyWiring(configDir).mcp || !!memoryBridge();
+}
+
+export function claudeHasMemory(): boolean {
+  return claudeWiring().mcp || !!memoryBridge();
 }
 
 async function install(step: (s: string) => void) {

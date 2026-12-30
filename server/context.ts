@@ -189,7 +189,17 @@ export function setPendingDossier(agentId: string, sessionId: string, text: stri
   else firstPrompts.delete(agentId);
 }
 
-/** A mensagem a digitar depois que o dossiê entrou, uma vez. */
+/** Agenda uma primeira mensagem para ser digitada no primeiro SessionStart (ex.: `/grill-with-docs` do Odin). */
+export function setFirstPrompt(agentId: string, prompt: string) {
+  firstPrompts.set(agentId, prompt);
+}
+
+/** Cancela uma primeira mensagem pendente (usado ao retomar ou remover o agente). */
+export function clearFirstPrompt(agentId: string) {
+  firstPrompts.delete(agentId);
+}
+
+/** A mensagem a digitar depois que a sessão abrir, uma vez. */
 export function takeFirstPrompt(agentId: string): string | undefined {
   const p = firstPrompts.get(agentId);
   firstPrompts.delete(agentId);

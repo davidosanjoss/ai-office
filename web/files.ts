@@ -5,6 +5,7 @@
 
 import { uiFontSize } from './terminals.ts';
 import type * as Monaco from 'monaco-editor';
+import { isHtmlFile, sandboxHtmlDocument } from '../shared/html-preview.ts';
 import type { CommitDetail, CommitLog, CommitSummary, DirEntry, DirListing, FileChange, FileContent, GitInfo, GitRef, RefCompare, SearchResult } from '../shared/types.ts';
 import * as logic from './logic.ts';
 import { renderMarkdown } from './markdown.ts';
@@ -366,9 +367,12 @@ export class Explorer {
     models?.modified.dispose();
   }
 
-  private showPane(pane: 'editor' | 'preview' | 'changes' | 'diff' | 'empty', text?: string) {
+  private showPane(pane: 'editor' | 'preview' | 'html-preview' | 'changes' | 'diff' | 'empty', text?: string) {
     $('#files-editor').hidden = pane !== 'editor';
     $('#files-preview').hidden = pane !== 'preview';
+    const htmlFrame = $<HTMLIFrameElement>('#files-html-preview');
+    htmlFrame.hidden = pane !== 'html-preview';
+    if (pane !== 'html-preview' && htmlFrame.srcdoc) htmlFrame.srcdoc = '';
     $('#files-changes').hidden = pane !== 'changes';
     $('#files-diff').hidden = pane !== 'diff';
     const empty = $('#files-empty');
@@ -622,18 +626,21 @@ export class Explorer {
     this.showingChanges = false;
     this.selected = file;
     this.selectedKind = 'file';
-    // Markdown abre formatado, para ler; "Editar" vai para o editor.
-    this.reading = logic.isMarkdown(file);
+    // Markdown e diagramas HTML (Archify) abrem na visualização; "Editar" vai para o editor.
+    this.reading = logic.isMarkdown(file) || isHtmlFile(file);
     this.showMain();
     this.renderTree();
   }
 
-  /** O arquivo aberto: formatado (markdown na leitura) ou no editor. */
+  /** O arquivo aberto: formatado (markdown/HTML na leitura) ou no editor. */
   private showMain() {
     if (this.reading && this.open && logic.isMarkdown(this.open.path)) {
       renderMarkdown($('#files-preview'), this.editor?.getModel()?.getValue() ?? '');
       this.showPane('preview');
       $('#files-preview').scrollTop = 0;
+    } else if (this.reading && this.open && isHtmlFile(this.open.path)) {
+      $<HTMLIFrameElement>('#files-html-preview').srcdoc = sandboxHtmlDocument(this.editor?.getModel()?.getValue() ?? '');
+      this.showPane('html-preview');
     } else {
       this.reading = false;
       this.showPane('editor');
@@ -802,8 +809,9 @@ export class Explorer {
     changes.textContent = this.showingChanges ? 'Voltar ao editor' : 'Ver alterações';
     $('#files-restore').hidden = !ui.restore;
     const read = $('#files-read-btn');
-    read.hidden = !open || !logic.isMarkdown(open.path) || this.showingChanges;
-    read.textContent = this.reading ? (open?.ref ? 'Ver o texto' : 'Editar') : 'Ler';
+    const previewable = !!open && (logic.isMarkdown(open.path) || isHtmlFile(open.path));
+    read.hidden = !previewable || this.showingChanges;
+    read.textContent = this.reading ? (open?.ref ? 'Ver o texto' : 'Editar') : open && isHtmlFile(open.path) ? 'Ver página' : 'Ler';
     const el = $('#files-msg');
     el.className = kind;
     el.innerHTML = esc(msg);

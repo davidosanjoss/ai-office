@@ -650,7 +650,7 @@ describe('sala com vários projetos', () => {
     expect(precos.custom).toContain('gemini-3-pro');
     expect(precos.seen).toContain('claude-opus-5-5');
     // O catálogo atual da Anthropic aparece no consumo mesmo sem uso (o Fable 5.2 ainda não foi usado aqui).
-    expect(precos.anthropic).toEqual(['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
+    expect(precos.anthropic).toEqual(['claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5']);
   });
 
   it('uso oficial do plano: a statusline da sessão entrega os rate_limits, e a sua statusline continua aparecendo', async () => {
@@ -1318,11 +1318,227 @@ describe('delegação entre provedores (MCP do escritório)', () => {
       { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'aguardar', arguments: {} } },
     ]);
     expect(i.result).toMatchObject({ protocolVersion: '2025-06-18', serverInfo: { name: 'ai-office' }, capabilities: { tools: {} } });
-    expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual(['delegar', 'aguardar', 'enviar']);
+    expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual(['cotas', 'delegar', 'aguardar', 'enviar']);
     // As descrições entram no contexto de toda sessão: pequenas.
     expect(JSON.stringify(list.result.tools).length).toBeLessThan(2000);
     expect(call.result).toEqual({ content: [{ type: 'text', text: 'Você não tem subagentes.' }] });
     const [, outside] = await mcp({}, [init, { jsonrpc: '2.0', id: 2, method: 'tools/list' }]);
     expect(outside.result.tools).toEqual([]);
+  });
+
+  it('cotas e roteamento automático com profissão Asgard (nome nórdico, worktree e bloqueio sob cota cheia)', async () => {
+    const { recordPlan, resetPlan } = await import('../server/plan.ts');
+    resetPlan();
+    try {
+      const room = await newRoom('asgard', true);
+      const master = await hire(room, { name: 'Odin' });
+      await waitStatus(master.id, 'idle');
+
+      // Sem cota estourada, cotas lista Claude disponível e recomenda Sindri.
+      const q = await tool(master.id, 'cotas', { profissao: 'sindri' });
+      expect(q.status).toBe(200);
+      expect(q.data.text).toContain('Claude Code (claude):');
+      expect(q.data.text).toContain('Recomendação para Sindri');
+
+      // Delegar com provedor: auto + profissao: backend abre "Sindri" em worktree e injeta skills Asgard.
+      const d1 = await tool(master.id, 'delegar', { provedor: 'auto', profissao: 'backend', tarefa: 'Criar parser.' });
+      expect(d1.status, JSON.stringify(d1.data)).toBe(200);
+      expect(d1.data.text).toContain('Subagente Sindri (Claude Code');
+      expect(d1.data.text).toContain('profissão Engenheiro Backend / Core');
+      expect(d1.data.text).toContain('token-diet on');
+      const sindri = await waitFor(() => [...store.agents.values()].find((a) => a.delegatedBy?.id === master.id && a.name === 'Sindri'), 5000, 'Sindri');
+      expect(sindri.worktreeBranch).toMatch(/^office\/sindri-/);
+      ws.send({ t: 'attach', id: sindri.id });
+      await waitOutput(sindri.id, 'contexto-inicial=# Tarefa delegada por Odin (Claude Code)');
+      await waitOutput(sindri.id, 'feito: [AI Office] Faça a tarefa que Odin delegou a você');
+
+      // Segundo worker backend na mesma sala vira "Sindri II".
+      const d2 = await tool(master.id, 'delegar', { provedor: 'auto', profissao: 'sindri', worktree: false, tarefa: 'Criar CLI.' });
+      expect(d2.status, JSON.stringify(d2.data)).toBe(200);
+      expect(d2.data.text).toContain('Subagente Sindri II (Claude Code');
+
+      // Profissão inválida dá erro claro.
+      expect((await tool(master.id, 'delegar', { provedor: 'auto', profissao: 'pirata', tarefa: 'x' })).data.error).toContain('desconhecida');
+
+      // Com o único provedor disponível acima do hard cap de 5h, o roteamento automático bloqueia.
+      recordPlan({ five_hour: { used_percentage: 95, resets_at: Math.floor((Date.now() + 20 * 60_000) / 1000) } });
+      const blocked = await tool(master.id, 'delegar', { provedor: 'auto', profissao: 'qa', tarefa: 'Testar fluxo.' });
+      expect(blocked.status).toBe(400);
+      expect(blocked.data.error).toContain('atingiram o limite de segurança');
+
+      // Consumo por profissão: o transcript da sessão de Sindri aparece em /api/uso mesmo depois de encerrado.
+      const dir = path.join(process.env.AI_OFFICE_CLAUDE_DIR!, 'projects', `-asgard-${Date.now()}`);
+      fs.mkdirSync(dir, { recursive: true });
+      const line = transcriptLine({ id: `sindri-${Date.now()}`, ts: new Date().toISOString(), cwd: sindri.cwd, input: 1500, output: 500 }).replace('"s1"', JSON.stringify(sindri.sessionId));
+      fs.writeFileSync(path.join(dir, 's.jsonl'), `${line}\n`);
+      await api('DELETE', `/api/agents/${sindri.id}`);
+      const uso = await api<UsageSummary>('GET', '/api/uso?ler=1');
+      const row = uso.data.byProfession?.find((p) => p.profession === 'backend');
+      expect(row).toMatchObject({ label: 'Sindri . Engenheiro Backend / Core', responses: 1 });
+      expect(row?.tokens.input).toBe(1500);
+      expect(row?.tokens.output).toBe(500);
+    } finally {
+      resetPlan();
+    }
+  });
+
+  it('quando o ai-memory está instalado na máquina, Claude Code recebe a ponte MCP e o protocolo de leitura/atualização', async () => {
+    const memData = process.env.AI_OFFICE_MEMORY_DATA!;
+    const memBin = process.env.AI_OFFICE_MEMORY_BIN!;
+    const tokenFile = path.join(memData, 'auth-tokens', 'default');
+    fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
+    fs.writeFileSync(tokenFile, 'tok-teste');
+    fs.mkdirSync(path.dirname(memBin), { recursive: true });
+    fs.writeFileSync(memBin, '#!/bin/sh\n');
+    try {
+      const room = await newRoom('com-memoria', true);
+      const a = await hire(room, { name: 'Odin' });
+      await waitStatus(a.id, 'idle');
+      await waitOutput(a.id, `mcp=ai-office:${a.id},ai-office-memory:-`);
+      await waitOutput(a.id, '## Memória compartilhada (ai-memory)');
+      await waitOutput(a.id, 'memory_write_page');
+    } finally {
+      fs.rmSync(tokenFile, { force: true });
+      fs.rmSync(memBin, { force: true });
+    }
+  });
+
+  it('Modo Orquestrado (Odin): MCP expandido só para o Mestre, verificação de escopo, multi-aguardar, bloqueio de subdelegação, merge e política do Tyr', async () => {
+    const room = await newRoom('odin-proj', true);
+    const project = room.projects![0];
+    // Contrata Odin como Mestre do projeto.
+    const odin = await hire(room, { role: 'master', reviewPolicy: 'todo-topico', marketingEnabled: true });
+    await waitStatus(odin.id, 'idle');
+    expect(odin).toMatchObject({ name: 'Odin', role: 'master', profession: 'master' });
+    expect(odin.worktreeBranch).toBeUndefined();
+    expect(store.rooms.get(room.id)?.projects?.[0].orchestration).toMatchObject({
+      enabled: true,
+      masterAgentId: odin.id,
+      reviewPolicy: 'todo-topico',
+      marketingEnabled: true,
+    });
+    await waitOutput(odin.id, '# Papel: Odin — Mestre (Tech Lead)');
+    // Odin já abre iniciando a entrevista /grill-with-docs automaticamente.
+    await waitOutput(odin.id, `feito: /grill-with-docs Vamos iniciar o planejamento de ${project.name}.`);
+
+    // Com startWithGrill: false, um segundo Odin não dispara /grill-with-docs automaticamente.
+    const odinNoGrill = await hire(room, { role: 'master', name: 'Odin Silencioso', startWithGrill: false });
+    await waitStatus(odinNoGrill.id, 'idle');
+    await new Promise((r) => setTimeout(r, 1800));
+    expect(ws.out(odinNoGrill.id)).not.toContain('feito: /grill-with-docs');
+    await api('DELETE', `/api/agents/${odinNoGrill.id}`);
+
+    // No MCP real, Odin (AI_OFFICE_AGENT_ROLE=master) enxerga as 3 ferramentas extras de gestão.
+    const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } };
+    const [, masterList] = await mcp({ AI_OFFICE_URL: BASE, AI_OFFICE_AGENT_ID: odin.id, AI_OFFICE_AGENT_ROLE: 'master' }, [
+      init,
+      { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+    ]);
+    expect(masterList.result.tools.map((t: { name: string }) => t.name)).toEqual([
+      'cotas',
+      'delegar',
+      'aguardar',
+      'enviar',
+      'verificar_escopo',
+      'encerrar_worker',
+      'transferir_worker',
+      'integrar_worker',
+    ]);
+
+    // Odin delega Sindri com escopo estrito (só src/) e um segundo worker (Mimir).
+    const d1 = await tool(odin.id, 'delegar', {
+      provedor: 'auto',
+      profissao: 'backend',
+      tarefa: 'Criar módulo em src/',
+      escopo: { permitir: ['src/'], proibir: ['src/segredo.ts'], criterio: 'commit limpo' },
+    });
+    expect(d1.status, JSON.stringify(d1.data)).toBe(200);
+    const sindri = await waitFor(() => [...store.agents.values()].find((a) => a.delegatedBy?.id === odin.id && a.name === 'Sindri'), 5000, 'Sindri');
+    expect(sindri).toMatchObject({ role: 'worker', profession: 'backend', scope: { allow: ['src/'], forbid: ['src/segredo.ts'], doneCriteria: 'commit limpo' } });
+
+    const d2 = await tool(odin.id, 'delegar', { provedor: 'auto', profissao: 'architect', tarefa: 'Documentar.' });
+    expect(d2.status, JSON.stringify(d2.data)).toBe(200);
+    const mimir = await waitFor(() => [...store.agents.values()].find((a) => a.delegatedBy?.id === odin.id && a.name === 'Mimir'), 5000, 'Mimir');
+
+    // Workers do Modo Orquestrado não podem abrir subagentes por conta própria nem integrar worktrees.
+    expect((await tool(sindri.id, 'delegar', { provedor: 'claude', tarefa: 'sub' })).data.error).toContain('Workers do Modo Orquestrado não abrem subagentes');
+    expect((await tool(sindri.id, 'integrar_worker', { id: mimir.id, acao: 'merge' })).data.error).toContain('Só o Agente Mestre');
+
+    // Multi-aguardar espera ambos os workers concluírem.
+    const waited = await tool(odin.id, 'aguardar', { ids: [sindri.id, mimir.id], qualquer: false, segundos: 10 });
+    expect(waited.status).toBe(200);
+    expect(waited.data.text).toContain('Sindri');
+    expect(waited.data.text).toContain('Mimir');
+
+    // Violação de escopo: Sindri cria um arquivo fora de src/ (README.md).
+    fs.writeFileSync(path.join(sindri.cwd, 'README.md'), 'fora do escopo\n');
+    const bad = await tool(odin.id, 'verificar_escopo', { id: sindri.id });
+    expect(bad.status).toBe(200);
+    expect(bad.data.text).toContain('VIOLAÇÃO DETECTADA');
+    expect(bad.data.text).toContain('Fora do permitido: README.md');
+
+    // Limpa o fora de escopo e commita um arquivo dentro de src/: escopo OK e merge limpo.
+    execFileSync('git', ['-C', sindri.cwd, 'checkout', '--', 'README.md']);
+    fs.mkdirSync(path.join(sindri.cwd, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(sindri.cwd, 'src', 'ok.ts'), 'export const ok = 1;\n');
+    execFileSync('git', ['-C', sindri.cwd, 'add', 'src/ok.ts']);
+    execFileSync('git', ['-C', sindri.cwd, 'commit', '-m', 'feat: modulo ok']);
+    const good = await tool(odin.id, 'verificar_escopo', { id: sindri.id });
+    expect(good.data.text).toContain('Escopo: OK');
+    expect(good.data.text).toContain('+1 commit(s)');
+    expect(good.data.text).toContain('Conflitos previstos: nenhum');
+
+    // Odin integra o worktree de Sindri na branch da sala e encerra o worker.
+    const merged = await tool(odin.id, 'integrar_worker', { id: sindri.id, acao: 'merge' });
+    expect(merged.status, JSON.stringify(merged.data)).toBe(200);
+    expect(merged.data.text).toContain('integrada em main');
+    expect(fs.existsSync(path.join(project.path, 'src', 'ok.ts'))).toBe(true);
+
+    const closed = await tool(odin.id, 'encerrar_worker', { id: sindri.id });
+    expect(closed.status).toBe(200);
+    expect(closed.data.text).toContain('encerrado');
+    expect(store.agents.get(sindri.id)?.status).toBe('exited');
+
+    // Handoff cross-provider (transferir_worker): com auto e só Claude instalado, avisa claramente;
+    // com destino explícito, transfere mantendo o mesmo worktree/branch, profissão e escopo.
+    const noAlt = await tool(odin.id, 'transferir_worker', { id: sindri.id, provedor: 'auto' });
+    expect(noAlt.status).toBe(400);
+    expect(noAlt.data.error).toContain('Nenhum outro provedor além de Claude Code');
+
+    const handed = await tool(odin.id, 'transferir_worker', { id: sindri.id, provedor: 'claude', tarefa: 'Continue os testes finais.' });
+    expect(handed.status, JSON.stringify(handed.data)).toBe(200);
+    expect(handed.data.text).toContain(`mantendo branch ${sindri.worktreeBranch}`);
+    const nextId = /novo id (\w+)/.exec(handed.data.text ?? '')?.[1];
+    expect(nextId).toBeTruthy();
+    const nextSindri = store.agents.get(nextId!);
+    expect(nextSindri).toMatchObject({
+      name: 'Sindri',
+      cwd: sindri.cwd,
+      worktreeBranch: sindri.worktreeBranch,
+      profession: 'backend',
+      role: 'worker',
+      scope: sindri.scope,
+    });
+    const handedDone = await tool(odin.id, 'aguardar', { id: nextId, segundos: 10 });
+    expect(handedDone.status).toBe(200);
+    expect(handedDone.data.text).toContain('terminou:');
+
+    // PATCH do projeto permite alternar política do Revisor (Tyr) ao vivo.
+    const patched = await api<Room>('PATCH', `/api/rooms/${room.id}/projects/${project.id}`, {
+      orchestration: { enabled: true, masterAgentId: odin.id, reviewPolicy: 'antes-pr' },
+    });
+    expect(patched.status).toBe(200);
+    expect(patched.data.projects?.[0].orchestration?.reviewPolicy).toBe('antes-pr');
+    expect((await api('PATCH', `/api/rooms/${room.id}/projects/${project.id}`, { orchestration: { enabled: true, reviewPolicy: 'invalida' } })).status).toBe(400);
+
+    // Rotas de skills unificadas (/api/skills, /api/skills/sync, /api/skills/install).
+    const sk = await api<{ packs: { id: string }[]; totals: { expectedGlobal: number } }>('GET', `/api/skills?projectId=${project.id}`);
+    expect(sk.status).toBe(200);
+    expect(sk.data.packs).toHaveLength(10);
+    expect(sk.data.totals.expectedGlobal).toBe(29);
+    const synced = await api<{ synced: number }>('POST', '/api/skills/sync', { projectId: project.id });
+    expect(synced.status).toBe(200);
+    expect(synced.data.synced).toBe(0);
+    expect((await api('POST', '/api/skills/install', { packId: 'inexistente' })).status).toBe(400);
   });
 });

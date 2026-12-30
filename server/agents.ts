@@ -10,13 +10,16 @@ import { modelLaunch, modelsForAgent, modelsLabel } from '../shared/models.ts';
 import { agySessionSettings, agyUserStatusLine, antigravityArgs, ensureAgyPlugin, setAgyPrompt } from './antigravity.ts';
 import { feedAgy, forgetAgy, resizeAgy, watchAgy } from './agy-prompt.ts';
 import { codexArgs, setCodexPrompt } from './codex.ts';
-import { agyHasMemory, claudeWiring, codexMemory } from './memory.ts';
+import { agyHasMemory, claudeHasMemory, claudeWiring, codexMemory, memoryBridge } from './memory.ts';
 import { nowText, projectOf, roomContext } from './projects.ts';
 import { agentMovedOn } from './permissions.ts';
 import { forgetShells } from './live.ts';
 import { CLAUDE_DIR, CODEX_DIR, DATA_DIR, HOST, PORT, officeMcpServer, antigravityBin, claudeBin, codexBin, defaultShell, isWindows, ptyCommand } from './platform.ts';
 import { store } from './store.ts';
-import { buildDossier, contextInfo, setPendingDossier } from './context.ts';
+import { buildDossier, clearFirstPrompt, contextInfo, setFirstPrompt, setPendingDossier } from './context.ts';
+import { DEFAULT_REVIEW_POLICY, MASTER_MAX_CHILDREN, type ReviewPolicy, masterInitialPrompt, masterInstructions } from '../shared/orchestration.ts';
+import { type ProfessionId, professionFromName } from '../shared/professions.ts';
+import { recordSessionProfession } from './profession-usage.ts';
 
 const HOOK_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'office-hook.mjs');
 const PERMISSION_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'office-permission.mjs');
@@ -48,8 +51,26 @@ const running = new Map<string, IPty>();
 // Fica guardado mesmo depois que o processo termina, para você ver o que ele mostrou ao sair.
 const scrollbacks = new Map<string, string>();
 
+/** Ferramentas do ai-memory liberadas nas sessões do escritório (leitura e atualização de docs/todos/contexto). */
+const MEMORY_MCP_TOOLS = [
+  'memory_query',
+  'memory_read_page',
+  'memory_briefing',
+  'memory_explore',
+  'memory_recent',
+  'memory_status',
+  'memory_read_session_observations',
+  'memory_message_list',
+  'memory_message_send',
+  'memory_message_pop',
+  'memory_handoff_list',
+  'memory_write_page',
+  'memory_patch_page',
+  'memory_feedback',
+];
+
 /** Settings passado com --settings: só as sessões do escritório recebem esses hooks. */
-function hookSettings() {
+function hookSettings(opts: { master?: boolean } = {}) {
   const command = `"${process.execPath}" "${HOOK_SCRIPT}"`;
   const hooks: Record<string, unknown> = {};
   for (const event of HOOK_EVENTS) {
@@ -62,8 +83,23 @@ function hookSettings() {
   const statusLine = { type: 'command', command: `"${process.execPath}" "${STATUSLINE_SCRIPT}"` };
   // Pedidos de permissão e perguntas também aparecem no escritório (o hook espera a sua resposta lá).
   hooks.PermissionRequest = [{ matcher: '', hooks: [{ type: 'command', command: `"${process.execPath}" "${PERMISSION_SCRIPT}"`, timeout: PERMISSION_TIMEOUT_S }] }];
-  // Esperar um subagente só lê: não precisa de aprovação a cada vez. Delegar e enviar pedem.
-  return { hooks, statusLine, permissions: { allow: ['mcp__ai-office__aguardar'] } };
+  const allow = [
+    'mcp__ai-office__aguardar',
+    'mcp__ai-office__cotas',
+    // No Agente Mestre (Odin), após a aprovação humana do Gate 1, delegar/enviar/verificar/encerrar
+    // rodam sem interromper; `integrar_worker` (merge/PR) fica fora para sempre exigir aprovação.
+    ...(opts.master
+      ? [
+          'mcp__ai-office__delegar',
+          'mcp__ai-office__enviar',
+          'mcp__ai-office__verificar_escopo',
+          'mcp__ai-office__encerrar_worker',
+          'mcp__ai-office__transferir_worker',
+        ]
+      : []),
+    ...MEMORY_MCP_TOOLS.flatMap((t) => [`mcp__ai-memory__${t}`, `mcp__ai-office-memory__${t}`]),
+  ];
+  return { hooks, statusLine, permissions: { allow } };
 }
 fs.writeFileSync(SETTINGS_FILE, JSON.stringify(hookSettings(), null, 2));
 
@@ -72,13 +108,16 @@ fs.writeFileSync(SETTINGS_FILE, JSON.stringify(hookSettings(), null, 2));
  * andar, com os mesmos hooks e a atribuição vazia. Instruções: um arquivo para
  * --append-system-prompt-file (no Windows, texto com quebras de linha não passa inteiro pelo cmd.exe).
  */
-export function floorSessionFiles(floor: Floor | undefined): { settings: string; prompt?: string } {
+export function floorSessionFiles(floor: Floor | undefined, master = false): { settings: string; prompt?: string } {
   const d = floor?.defaults;
   let settings = SETTINGS_FILE;
   let prompt: string | undefined;
-  if (floor && d?.coAuthor === false) {
-    settings = path.join(DATA_DIR, `claude-hooks-${floor.id}.json`);
-    fs.writeFileSync(settings, JSON.stringify({ ...hookSettings(), attribution: { commit: '', pr: '' } }, null, 2));
+  const noCoAuthor = !!floor && d?.coAuthor === false;
+  if (noCoAuthor || master) {
+    const suffix = `${noCoAuthor ? `-${floor!.id}` : ''}${master ? '-master' : ''}`;
+    settings = path.join(DATA_DIR, `claude-hooks${suffix}.json`);
+    const base = hookSettings({ master });
+    fs.writeFileSync(settings, JSON.stringify(noCoAuthor ? { ...base, attribution: { commit: '', pr: '' } } : base, null, 2));
   }
   if (floor && d?.instructions) {
     prompt = path.join(DATA_DIR, `andar-${floor.id}.md`);
@@ -117,8 +156,18 @@ export function writeNowFile(room: Room) {
  * sistema, os projetos vizinhos, os documentos da raiz e a memória compartilhada).
  */
 export function agentPromptFile(agent: Agent, room: Room, floor: Floor | undefined): string {
-  const memory = agent.kind === 'codex' ? !!codexMemory() : agent.kind === 'antigravity' ? agyHasMemory() : claudeWiring().mcp;
-  const parts = [floor?.defaults?.instructions?.trim(), roomContext(room, agent, { memory, nowFile: nowFile(room.id) })];
+  const memory = agent.kind === 'codex' ? !!codexMemory() : agent.kind === 'antigravity' ? agyHasMemory() : claudeHasMemory();
+  const project = projectOf(room, agent.projectId);
+  const master =
+    agent.role === 'master'
+      ? masterInstructions({
+          projectName: project.name,
+          reviewPolicy: project.orchestration?.reviewPolicy ?? DEFAULT_REVIEW_POLICY,
+          maxWorkers: project.orchestration?.maxWorkers ?? MASTER_MAX_CHILDREN,
+          marketingEnabled: project.orchestration?.marketingEnabled,
+        })
+      : undefined;
+  const parts = [master, floor?.defaults?.instructions?.trim(), roomContext(room, agent, { memory, nowFile: nowFile(room.id) })];
   const file = path.join(roomDir(room.id), `prompt-${agent.id}.md`);
   fs.mkdirSync(roomDir(room.id), { recursive: true });
   fs.writeFileSync(file, parts.filter(Boolean).join('\n\n---\n\n'));
@@ -202,6 +251,15 @@ export async function createAgent(
     incidentId?: string;
     projectId?: string;
     kind?: 'claude' | 'codex' | 'antigravity';
+    profession?: ProfessionId;
+    role?: 'master' | 'worker';
+    reviewPolicy?: ReviewPolicy;
+    maxWorkers?: number;
+    marketingEnabled?: boolean;
+    /** Quando `role === 'master'`, inicia automaticamente com `/grill-with-docs` (padrão: true). */
+    startWithGrill?: boolean;
+    /** Reaproveita um worktree/pasta existente (usado no handoff cross-provider). */
+    reuseWorktree?: { cwd: string; branch?: string; pr?: string };
     /** Ajusta o agente antes de o processo abrir (a delegação prepara a tarefa do SessionStart). */
     setup?: (agent: Agent) => void;
   },
@@ -212,12 +270,14 @@ export async function createAgent(
   const project = projectOf(room, opts.projectId);
   if (opts.kind === 'codex' && !codexBin()) throw new Error('Codex CLI não encontrado no PATH');
   if (opts.kind === 'antigravity' && !antigravityBin()) throw new Error('Antigravity CLI (agy) não encontrado no PATH');
-  const name = opts.name?.trim() || pickName(roomId);
+  const isMaster = opts.role === 'master';
+  const name = opts.name?.trim() || (isMaster ? 'Odin' : pickName(roomId));
   const id = randomUUID().slice(0, 8);
 
-  let cwd = project.path;
-  let worktreeBranch: string | undefined;
-  if (opts.worktree) {
+  let cwd = opts.reuseWorktree?.cwd ?? project.path;
+  let worktreeBranch: string | undefined = opts.reuseWorktree?.branch;
+  const worktreePr: string | undefined = opts.reuseWorktree?.pr;
+  if (opts.worktree && !isMaster && !opts.reuseWorktree) {
     const slug = slugify(name);
     worktreeBranch = `office/${slug}-${id}`;
     cwd = path.join(DATA_DIR, 'worktrees', path.basename(project.path), `${slug}-${id}`);
@@ -232,18 +292,42 @@ export async function createAgent(
     name,
     cwd,
     worktreeBranch,
+    ...(worktreePr ? { worktreePr } : {}),
     sessionId: opts.kind === 'codex' || opts.kind === 'antigravity' ? '' : randomUUID(),
     status: 'starting',
-    activity: opts.incidentId ? 'Indo para a sala de guerra…' : 'Chegando no escritório…',
+    activity: opts.incidentId ? 'Indo para a sala de guerra…' : isMaster ? 'Assumindo o comando do projeto…' : 'Chegando no escritório…',
     subagents: 0,
     createdAt: Date.now(),
     // Contratado para um incidente: vai direto para a sala de guerra e sai quando ela fecha.
     ...(opts.incidentId ? { incidentId: opts.incidentId, forIncident: true } : {}),
+    ...(opts.profession || isMaster ? { profession: opts.profession ?? 'master' } : {}),
+    ...(opts.role ? { role: opts.role } : {}),
   };
   opts.setup?.(agent);
+  const prof = agent.profession ?? professionFromName(agent.name);
+  if (prof) {
+    agent.profession = prof;
+    recordSessionProfession(agent.sessionId, prof);
+  }
+  if (isMaster) {
+    // Ativa o Modo Orquestrado no projeto e registra este agente como Mestre (Odin).
+    const nextOrch = {
+      enabled: true,
+      masterAgentId: agent.id,
+      reviewPolicy: opts.reviewPolicy ?? project.orchestration?.reviewPolicy ?? DEFAULT_REVIEW_POLICY,
+      ...(opts.maxWorkers ?? project.orchestration?.maxWorkers ? { maxWorkers: opts.maxWorkers ?? project.orchestration?.maxWorkers } : {}),
+      ...(opts.marketingEnabled ?? project.orchestration?.marketingEnabled ? { marketingEnabled: true } : {}),
+    };
+    const updatedProjects = (room.projects ?? [project]).map((p) => (p.id === project.id ? { ...p, orchestration: nextOrch } : p));
+    store.putRoom({ ...room, projects: updatedProjects });
+    if (opts.startWithGrill !== false) {
+      const kind = agent.kind === 'codex' || agent.kind === 'antigravity' ? agent.kind : 'claude';
+      setFirstPrompt(agent.id, masterInitialPrompt(kind, project.name));
+    }
+  }
   store.putAgent(agent);
   spawn(agent, false);
-  store.log(id, opts.incidentId ? `${name} foi chamado para a sala de guerra` : `${name} entrou na sala`, 'system');
+  store.log(id, opts.incidentId ? `${name} foi chamado para a sala de guerra` : isMaster ? `${name} assumiu como Mestre (Asgard) de ${project.name}` : `${name} entrou na sala`, 'system');
   return agent;
 }
 
@@ -264,6 +348,7 @@ export async function resumeAgent(id: string, mode?: 'retomar' | 'nova') {
     return;
   }
   const resume = agent.kind === 'codex' || agent.kind === 'antigravity' ? !!agent.sessionId : !!findTranscript(agent.sessionId);
+  if (resume) clearFirstPrompt(id);
   store.patchAgent(id, {
     status: 'starting',
     activity: resume ? 'Voltando ao trabalho…' : 'Começando uma conversa nova…',
@@ -294,6 +379,7 @@ export async function freshAgent(id: string) {
   // No Claude o escritório escolhe o ID da sessão nova; no Codex e no Antigravity ele nasce na
   // sessão e chega no SessionStart.
   const sessionId = current.kind === 'codex' || current.kind === 'antigravity' ? '' : randomUUID();
+  recordSessionProfession(sessionId, current.profession ?? professionFromName(current.name));
   appendScrollback(id, '\r\n\x1b[2m──── sessão nova com resumo ────\x1b[0m\r\n');
   store.patchAgent(id, {
     sessionId,
@@ -374,7 +460,7 @@ function spawn(agent: Agent, resume: boolean) {
     if (agent.models !== label) store.patchAgent(agent.id, { models: label });
   } else if (!isShell) {
     const floor = store.floors.get(room.floorId ?? '');
-    const files = floorSessionFiles(floor);
+    const files = floorSessionFiles(floor, agent.role === 'master');
     const project = projectOf(room, agent.projectId);
     // Os modelos do projeto valem por execução: quem abre ou retoma pega a escolha atual.
     const projectModels = modelsForAgent(project.models, 'claude');
@@ -383,14 +469,21 @@ function spawn(agent: Agent, resume: boolean) {
     // Só a raiz da sala entra como pasta extra. A de contexto (~/.ai-office/contexto) não: o Claude Code
     // pedia para confiar nela a cada sessão, e quem grava ali é o escritório, não o agente.
     const dirs = project.path === room.path ? [] : [room.path];
-    args = [...claudeArgs(agent.sessionId, resume, files.settings, agentPromptFile(agent, room, floor), dirs), '--mcp-config', officeMcpFile(agent.id), ...models.args];
+    args = [...claudeArgs(agent.sessionId, resume, files.settings, agentPromptFile(agent, room, floor), dirs), '--mcp-config', officeMcpFile(agent.id, agent.role), ...models.args];
     const label = modelsLabel(projectModels);
     if (agent.models !== label) store.patchAgent(agent.id, { models: label });
   }
   const cmd = ptyCommand(bin, args);
   const cwd = fs.existsSync(agent.cwd) ? agent.cwd : projectOf(room, agent.projectId).path;
   // Só as sessões de agente reportam eventos ao escritório.
-  const officeEnv = isShell ? {} : { AI_OFFICE_URL: `http://${HOST}:${PORT}`, AI_OFFICE_AGENT_ID: agent.id, ...(isCodex ? {} : isAgy ? agyStatusLineEnv() : userStatusLine()) };
+  const officeEnv = isShell
+    ? {}
+    : {
+        AI_OFFICE_URL: `http://${HOST}:${PORT}`,
+        AI_OFFICE_AGENT_ID: agent.id,
+        ...(agent.role ? { AI_OFFICE_AGENT_ROLE: agent.role } : {}),
+        ...(isCodex ? {} : isAgy ? agyStatusLineEnv() : userStatusLine()),
+      };
 
   const proc = pty.spawn(cmd.file, cmd.args, {
     name: 'xterm-256color',
@@ -444,12 +537,18 @@ function spawn(agent: Agent, resume: boolean) {
   });
 }
 
-/** O MCP do escritório para uma sessão do Claude Code (delegar a subagentes de outros provedores). */
-function officeMcpFile(agentId: string): string {
+/** O MCP do escritório para uma sessão do Claude Code (delegar a subagentes + ponte ai-memory se faltar no global). */
+function officeMcpFile(agentId: string, role?: 'master' | 'worker'): string {
   const dir = path.join(DATA_DIR, 'mcp');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${agentId}.json`);
-  fs.writeFileSync(file, JSON.stringify({ mcpServers: { 'ai-office': { type: 'stdio', ...officeMcpServer(agentId) } } }, null, 2));
+  const servers: Record<string, unknown> = { 'ai-office': { type: 'stdio', ...officeMcpServer(agentId, role) } };
+  const bridge = !claudeWiring().mcp ? memoryBridge() : undefined;
+  if (bridge) {
+    const env = Object.fromEntries(Object.entries(bridge.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+    servers['ai-office-memory'] = { type: 'stdio', command: bridge.file, args: bridge.args, env };
+  }
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: servers }, null, 2));
   return file;
 }
 
@@ -578,6 +677,7 @@ export function stopAgent(id: string): Promise<void> {
 }
 
 export function removeAgent(id: string) {
+  clearFirstPrompt(id);
   killAgent(id);
   running.delete(id);
   scrollbacks.delete(id);

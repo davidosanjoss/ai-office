@@ -1,9 +1,13 @@
 import type { ActivityEvent, Agent, ClientMsg, Project, DiffScope, FileChange, FileDiff, Floor, GitInfo, Incident, MemoryStatus, OfficeState, Room, ServerMsg, WorktreeStatus } from '../shared/types.ts';
+import type { ObsidianStatus } from '../shared/obsidian.ts';
 import { type MentionSuggestion, type Participant, applyMention, mentionQuery, mentionSuggestions } from '../shared/incident.ts';
 import { windowsSteps } from '../shared/memory.ts';
 import { type PendingRequest, alwaysLabel, requestSummary } from '../shared/permissions.ts';
 import { MODEL_GROUPS, modelsLabel } from '../shared/models.ts';
 import { CONTEXT_LIMIT } from '../shared/context.ts';
+import { DEFAULT_REVIEW_POLICY, type ReviewPolicy } from '../shared/orchestration.ts';
+import { PROFESSIONS, professionDisplay } from '../shared/professions.ts';
+import type { SkillsOverview } from '../shared/skills.ts';
 import { FLOOR_COLORS, type Cell } from '../shared/building.ts';
 import { countChanges, parseDiff, renderDiff } from './diff.ts';
 import { Explorer, type ExplorerTarget } from './files.ts';
@@ -88,6 +92,10 @@ function handle(msg: ServerMsg) {
       if (gridOn) applyGridMode();
       renderAll();
       refreshGit();
+      break;
+    case 'obsidian':
+      takeObsidian(msg.obsidian);
+      renderObsidian();
       break;
     case 'memory':
       memory = msg.memory;
@@ -410,6 +418,7 @@ function renderAll(full = true) {
   renderTabs();
   renderRoomInfo();
   renderModelsPanel();
+  renderOrchestrationPanel();
   renderRoomUsage();
   renderAgentDetails();
   renderSquadBoard();
@@ -465,7 +474,7 @@ function renderTabs() {
   // Só recria os botões quando algo das abas muda: recriar a cada atualização de agente fazia um
   // clique cair num botão que acabou de ser trocado (e não pegar).
   const key = JSON.stringify([
-    tabs.map((a) => [a.id, a.name, a.status, a.kind, a.worktreeBranch, a.projectId]),
+    tabs.map((a) => [a.id, a.name, a.status, a.kind, a.worktreeBranch, a.projectId, a.role, a.profession]),
     selectedAgent,
     selectedRoom,
     selectedWar,
@@ -476,7 +485,7 @@ function renderTabs() {
   if (key === tabsKey) {
     for (const a of tabs) {
       const tab = nav.querySelector<HTMLElement>(`.tab[data-id="${a.id}"]`);
-      if (tab) tab.title = a.activity;
+      if (tab) tab.title = a.profession ? `${professionDisplay(a.profession)} · ${a.activity}` : a.activity;
     }
     return;
   }
@@ -486,13 +495,13 @@ function renderTabs() {
     const tab = document.createElement('button');
     tab.className = `tab ${a.id === selectedAgent && !explorer.isShown() ? 'active' : ''} ${a.status}`;
     tab.dataset.id = a.id;
-    tab.title = a.activity;
+    tab.title = a.profession ? `${professionDisplay(a.profession)} · ${a.activity}` : a.activity;
     tab.innerHTML =
       a.kind === 'shell'
         ? `<span class="prompt-icon">&gt;_</span>`
         : `<span class="dot" style="background:${STATUS_COLOR[a.status]}"></span>`;
     const name = document.createElement('span');
-    name.textContent = a.name;
+    name.textContent = a.role === 'master' ? `👑 ${a.name}` : a.name;
     tab.appendChild(name);
     // Numa sala com vários projetos, a aba diz em qual o agente trabalha.
     const tabRoom = state.rooms.find((r) => r.id === a.roomId);
@@ -640,6 +649,162 @@ function renderRoomInfo() {
     office.reveal(moved.id);
   });
 }
+
+// ---------- Modo Orquestrado (Asgard) ----------
+
+function currentOrchestrationContext() {
+  if (selectedWar !== undefined) return undefined;
+  const room = state.rooms.find((r) => r.id === selectedRoom);
+  if (!room) return undefined;
+  const agent = state.agents.find((a) => a.id === selectedAgent);
+  const project = (agent?.kind !== 'shell' ? logic.agentProject(room, agent) : undefined) ?? logic.roomProject(room, roomProjectSel.get(room.id));
+  if (!project?.orchestration?.enabled) return undefined;
+  return { room, project, orch: project.orchestration };
+}
+
+function renderOrchestrationPanel() {
+  const panel = $('#orchestration-panel');
+  const ctx = currentOrchestrationContext();
+  panel.hidden = !ctx;
+  if (!ctx) return;
+  const { room, project, orch } = ctx;
+  $('#orch-project').textContent = (room.projects?.length ?? 0) > 1 ? `· ${project.name}` : '';
+  const master = state.agents.find((a) => a.id === orch.masterAgentId) ?? state.agents.find((a) => a.roomId === room.id && a.role === 'master');
+  $('#orch-master-line').textContent = master
+    ? `Mestre: ${master.name} (${master.status === 'exited' ? 'fora do escritório' : master.activity || master.status})`
+    : 'Sem Mestre ativo — contrate Odin em "+ Agente".';
+  const select = $<HTMLSelectElement>('#orch-review-policy');
+  select.value = orch.reviewPolicy ?? DEFAULT_REVIEW_POLICY;
+}
+
+$('#orch-review-policy').addEventListener('change', async () => {
+  const ctx = currentOrchestrationContext();
+  if (!ctx) return;
+  const reviewPolicy = $<HTMLSelectElement>('#orch-review-policy').value as ReviewPolicy;
+  try {
+    const updated = (await api('PATCH', `/api/rooms/${ctx.room.id}/projects/${ctx.project.id}`, {
+      orchestration: { ...ctx.orch, reviewPolicy },
+    })) as Room;
+    upsert(state.rooms, updated);
+    toast('Política do Revisor (Tyr) atualizada.', 'done', () => {});
+  } catch (err) {
+    toast((err as Error).message, 'waiting', () => {});
+  }
+});
+
+function sendAuditToMaster(prompt: string) {
+  const ctx = currentOrchestrationContext();
+  if (!ctx) return;
+  const master =
+    state.agents.find((a) => a.id === ctx.orch.masterAgentId && a.status !== 'exited') ??
+    state.agents.find((a) => a.roomId === ctx.room.id && a.role === 'master' && a.status !== 'exited');
+  if (!master) return toast('Abra ou retome o Mestre (Odin) para rodar a auditoria.', 'waiting', () => {});
+  selectAgent(master.id);
+  send({ t: 'in', id: master.id, data: `${prompt}\r` });
+}
+
+$('#orch-audit-bloat').addEventListener('click', () =>
+  sendAuditToMaster('Rode /ponytail-audit neste projeto e me apresente o relatório ranqueado sem alterar arquivos.'),
+);
+$('#orch-audit-tokens').addEventListener('click', () =>
+  sendAuditToMaster('Rode a auditoria de eficiência de tokens com `npx --yes github:KasperChenGH/token-diet review --dir .` e resuma as melhorias.'),
+);
+$('#orch-open-skills').addEventListener('click', () => void openSkillsDialog());
+$('#btn-skills').addEventListener('click', () => void openSkillsDialog());
+
+const dlgSkills = $<HTMLDialogElement>('#dlg-skills');
+
+function selectedProjectId(): string | undefined {
+  const room = state.rooms.find((r) => r.id === selectedRoom);
+  if (!room) return undefined;
+  const agent = state.agents.find((a) => a.id === selectedAgent);
+  return ((agent?.kind !== 'shell' ? logic.agentProject(room, agent) : undefined) ?? logic.roomProject(room, roomProjectSel.get(room.id)))?.id;
+}
+
+function renderSkillsOverview(ov: SkillsOverview) {
+  const esc = (t: string) => t.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+  const t = ov.totals;
+  $('#skills-summary').textContent = `Global: Claude ${t.claude}/${t.expectedGlobal} · Codex ${t.codex}/${t.expectedGlobal} · Antigravity ${t.antigravity}/${t.expectedGlobal}`;
+  $('#skills-list').innerHTML = ov.packs
+    .map((p) => {
+      const gods = p.professions.map((id) => PROFESSIONS[id].codename).join(', ');
+      const ok = p.missing.length === 0;
+      const scopeTag = p.defaultScope === 'project' ? 'Por projeto' : 'Global';
+      const badge = (label: string, n: number) => `<span class="sk-pill${n === p.total ? ' ok' : ''}">${label} ${n}/${p.total}</span>`;
+      const btnLabel = ok ? 'Atualizar' : p.defaultScope === 'project' ? 'Instalar no projeto' : 'Instalar nos 3';
+      return `<div class="skill-pack" data-pack="${esc(p.id)}" data-scope="${p.defaultScope}">
+        <div class="skill-pack-top">
+          <div><b>${esc(p.name)}</b> <span class="sk-scope">${scopeTag}</span> <small class="muted">${esc(gods)}</small></div>
+          <button type="button" class="btn small${ok ? ' ghost' : ''}" data-install="${esc(p.id)}">${btnLabel}</button>
+        </div>
+        <p class="muted">${esc(p.summary)}</p>
+        <div class="skill-pack-meta">${badge('Claude', p.installed.claude)}${badge('Codex', p.installed.codex)}${badge('Antigravity', p.installed.antigravity)}</div>
+      </div>`;
+    })
+    .join('');
+}
+
+async function openSkillsDialog() {
+  const errEl = dlgSkills.querySelector<HTMLElement>('.error')!;
+  const msgEl = $('#skills-msg');
+  errEl.hidden = true;
+  msgEl.hidden = true;
+  $('#skills-summary').textContent = 'Verificando skills…';
+  $('#skills-list').innerHTML = '';
+  dlgSkills.showModal();
+  try {
+    const pid = selectedProjectId();
+    const ov = (await api('GET', pid ? `/api/skills?projectId=${encodeURIComponent(pid)}` : '/api/skills')) as SkillsOverview;
+    renderSkillsOverview(ov);
+  } catch (err) {
+    errEl.textContent = (err as Error).message;
+    errEl.hidden = false;
+  }
+}
+
+$('#skills-sync').addEventListener('click', async () => {
+  const btn = $<HTMLButtonElement>('#skills-sync');
+  const errEl = dlgSkills.querySelector<HTMLElement>('.error')!;
+  const msgEl = $('#skills-msg');
+  btn.disabled = true;
+  errEl.hidden = true;
+  try {
+    const res = (await api('POST', '/api/skills/sync', { projectId: selectedProjectId() })) as { synced: number; overview: SkillsOverview };
+    renderSkillsOverview(res.overview);
+    msgEl.textContent = res.synced ? `${res.synced} link(s) sincronizado(s) entre Claude, Codex e Antigravity.` : 'Os 3 provedores já estão sincronizados.';
+    msgEl.hidden = false;
+  } catch (err) {
+    errEl.textContent = (err as Error).message;
+    errEl.hidden = false;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('#skills-list').addEventListener('click', async (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-install]');
+  if (!btn) return;
+  const pack = btn.closest<HTMLElement>('.skill-pack');
+  const packId = btn.dataset.install!;
+  const scope = pack?.dataset.scope as 'global' | 'project' | undefined;
+  const errEl = dlgSkills.querySelector<HTMLElement>('.error')!;
+  const msgEl = $('#skills-msg');
+  const prev = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Instalando…';
+  errEl.hidden = true;
+  try {
+    const res = (await api('POST', '/api/skills/install', { packId, scope, projectId: selectedProjectId() })) as { overview: SkillsOverview };
+    renderSkillsOverview(res.overview);
+    msgEl.textContent = `Pacote ${packId} instalado/atualizado nos 3 provedores.`;
+    msgEl.hidden = false;
+  } catch (err) {
+    errEl.textContent = (err as Error).message;
+    errEl.hidden = false;
+    btn.disabled = false;
+    btn.textContent = prev;
+  }
+});
 
 // ---------- pedidos respondidos pelo escritório ----------
 
@@ -1343,6 +1508,76 @@ $('#mem-open').addEventListener('click', () => memoryAction(() => api('POST', '/
 $('#mem-copy').addEventListener('click', () => navigator.clipboard?.writeText($('#mem-steps-text').textContent ?? ''));
 refreshMemory();
 setInterval(() => !document.hidden && refreshMemory(), 60_000);
+
+// ---------- Obsidian (espelho da memória num vault) ----------
+
+let obsidian: ObsidianStatus | undefined;
+/** Fica com o estado mais novo: a resposta de um pedido pode chegar depois do WebSocket. */
+function takeObsidian(st: ObsidianStatus) {
+  obsidian = logic.newerObsidian(obsidian, st);
+}
+
+async function refreshObsidian() {
+  try {
+    takeObsidian((await api('GET', '/api/obsidian')) as ObsidianStatus);
+    renderObsidian();
+  } catch {}
+}
+
+function renderObsidian(fill = false) {
+  const view = logic.obsidianView(obsidian);
+  const btn = $('#btn-obsidian');
+  btn.textContent = view.label;
+  btn.className = `memory ${view.tone}`;
+  const dlg = $<HTMLDialogElement>('#dlg-obsidian');
+  if (!obsidian || !dlg.open) return;
+  // Os campos só são preenchidos ao abrir: o WebSocket não apaga o que você está digitando.
+  if (fill) {
+    $<HTMLInputElement>('#obs-enabled').checked = obsidian.enabled;
+    $<HTMLInputElement>('#obs-vault').value = obsidian.vault;
+  }
+  $('#obs-state').textContent = view.state;
+  $<HTMLButtonElement>('#obs-sync').disabled = !obsidian.enabled || obsidian.syncing;
+}
+
+async function obsidianAction(fn: () => Promise<unknown>) {
+  const error = $('#dlg-obsidian .error');
+  error.hidden = true;
+  try {
+    await fn();
+  } catch (err) {
+    error.textContent = (err as Error).message;
+    error.hidden = false;
+  }
+}
+
+$('#btn-obsidian').addEventListener('click', async () => {
+  $<HTMLDialogElement>('#dlg-obsidian').showModal();
+  $('#dlg-obsidian .error').hidden = true;
+  await refreshObsidian();
+  renderObsidian(true);
+});
+$('#obs-pick').addEventListener('click', () =>
+  obsidianAction(async () => {
+    const input = $<HTMLInputElement>('#obs-vault');
+    const { path } = (await api('POST', '/api/pick-folder', { start: input.value || undefined })) as { path: string | null };
+    if (path) input.value = path;
+  }),
+);
+$('#obs-save').addEventListener('click', () =>
+  obsidianAction(async () => {
+    takeObsidian((await api('PUT', '/api/obsidian', { vault: $<HTMLInputElement>('#obs-vault').value, enabled: $<HTMLInputElement>('#obs-enabled').checked })) as ObsidianStatus);
+    renderObsidian();
+  }),
+);
+$('#obs-sync').addEventListener('click', () =>
+  obsidianAction(async () => {
+    takeObsidian((await api('POST', '/api/obsidian/sync')) as ObsidianStatus);
+    renderObsidian();
+  }),
+);
+refreshObsidian();
+setInterval(() => !document.hidden && $<HTMLDialogElement>('#dlg-obsidian').open && renderObsidian(), 30_000);
 
 // ---------- contadores e lista do escritório ----------
 
@@ -2109,13 +2344,32 @@ $('#btn-browse').addEventListener('click', async () => {
 
 const dlgAgent = $<HTMLDialogElement>('#dlg-agent');
 let agentRoom = '';
+function syncAgentDialogMode() {
+  const isMaster = dlgAgent.querySelector<HTMLInputElement>('input[name=mode]:checked')?.value === 'master';
+  $('#agent-master-opts').hidden = !isMaster;
+  $('#agent-worktree-row').hidden = isMaster;
+  const nameInput = dlgAgent.querySelector<HTMLInputElement>('input[name=name]')!;
+  nameInput.placeholder = isMaster ? 'Odin' : 'sorteado se vazio';
+}
+for (const r of dlgAgent.querySelectorAll<HTMLInputElement>('input[name=mode]')) {
+  r.addEventListener('change', syncAgentDialogMode);
+}
 formDialog(dlgAgent, async (data) => {
+  const isMaster = data.get('mode') === 'master';
   const agent = (await api('POST', '/api/agents', {
     roomId: agentRoom,
     kind: data.get('kind'),
     projectId: data.get('project') || undefined,
     name: data.get('name'),
-    worktree: data.get('worktree') === 'on',
+    worktree: !isMaster && data.get('worktree') === 'on',
+    ...(isMaster
+      ? {
+          role: 'master',
+          reviewPolicy: data.get('reviewPolicy') || DEFAULT_REVIEW_POLICY,
+          marketingEnabled: data.get('marketingEnabled') === 'on',
+          startWithGrill: data.get('startWithGrill') === 'on',
+        }
+      : {}),
   })) as Agent;
   upsert(state.agents, agent);
   selectAgent(agent.id);
@@ -2128,6 +2382,11 @@ function openAgentDialog(roomId: string) {
   const current = logic.roomProject(room, roomProjectSel.get(roomId))?.id;
   $('#agent-project').replaceChildren(...projects.map((p) => new Option(p.name, p.id, false, p.id === current)));
   $('#agent-project-row').hidden = projects.length < 2;
+  const livreRadio = dlgAgent.querySelector<HTMLInputElement>('input[name=mode][value=livre]')!;
+  livreRadio.checked = true;
+  const grillCheck = dlgAgent.querySelector<HTMLInputElement>('input[name=startWithGrill]');
+  if (grillCheck) grillCheck.checked = true;
+  syncAgentDialogMode();
   dlgAgent.querySelector<HTMLElement>('.error')!.hidden = true;
   dlgAgent.showModal();
 }

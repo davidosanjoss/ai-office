@@ -45,6 +45,8 @@ export interface Project {
   summaryEdited?: boolean;
   /** Modelos dos agentes deste projeto (ausente = o padrão da conta do agente). */
   models?: ProjectModels;
+  /** Modo Orquestrado (Odin como Mestre + política do Tyr + limite de workers). */
+  orchestration?: import('./orchestration.ts').ProjectOrchestration;
 }
 
 /**
@@ -124,6 +126,12 @@ export interface Agent {
   forIncident?: boolean;
   /** Subagente aberto por outro agente (delegação entre provedores): quem pediu. */
   delegatedBy?: { id: string; name: string };
+  /** Profissão Asgard quando o agente atua no Modo Orquestrado (Odin, Sindri, Freya…). */
+  profession?: import('./professions.ts').ProfessionId;
+  /** Papel no Modo Orquestrado: 'master' (Odin) ou 'worker'. Ausente no Modo Livre. */
+  role?: 'master' | 'worker';
+  /** Escopo de arquivos e critério de pronto declarados pelo Mestre ao delegar. */
+  scope?: import('./orchestration.ts').AgentScope;
 }
 
 /** Uma mensagem no chat da sala de guerra. */
@@ -378,6 +386,7 @@ export type ServerMsg =
   | { t: 'incident'; incident: Incident }
   | { t: 'incidentRemoved'; id: string }
   | { t: 'memory'; memory: MemoryStatus }
+  | { t: 'obsidian'; obsidian: import('./obsidian.ts').ObsidianStatus }
   | { t: 'activity'; event: ActivityEvent }
   | { t: 'out'; id: string; data: string }
   | { t: 'replay'; id: string; data: string }
